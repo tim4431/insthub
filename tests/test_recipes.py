@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 import insthub
-from insthub import cli, extensions, mcp, recipes, render
+from insthub import cli, extensions, mcp, recipes, render, tomlfile
 from insthub.recipes import RecipeError
 
 LAB = '''\
@@ -1084,3 +1084,177 @@ def test_a_recipe_an_agent_runs_is_stopped_when_its_request_is_cancelled_or_the_
         if (folder / "started").exists():
             assert (folder / "stopped").exists(), how  # (its finally block ran)
     assert tools._runs == {}
+
+
+# ---------------------------------------------------------------- the window's editors: writing a file back
+def test_an_editor_s_text_is_written_back_as_the_file_was_bom_line_ends_and_mode_kept():
+    path = recipes.folder() / "lab.py"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"\xef\xbb\xbf" + "def café():\r\n    return 1\r\n".encode())
+    path.chmod(0o640)
+    stamp = recipes.stamp(path)
+    assert stamp == (path.stat().st_mtime_ns, path.stat().st_size) and recipes.stamp(path.with_name("no.py")) is None
+    new = recipes.write_source(path, "def café():\n    return 'crème'\n", stamp)  # (an editor's: \n)
+    assert path.read_bytes() == b"\xef\xbb\xbf" + "def café():\r\n    return 'crème'\r\n".encode()
+    assert new == recipes.stamp(path) and path.stat().st_mode & 0o777 == 0o640
+    assert recipes.run("café") == "crème"
+    assert [p.name for p in path.parent.iterdir()] == ["lab.py"]  # (no temporary file left)
+    latin = path.with_name("latin.py")  # a coding line: its encoding
+    latin.write_bytes("# -*- coding: latin-1 -*-\ndef f():\n    return 'é'\n".encode("latin-1"))
+    recipes.write_source(latin, "# -*- coding: latin-1 -*-\ndef f():\n    return 'éè'\n", recipes.stamp(latin))
+    assert latin.read_bytes() == "# -*- coding: latin-1 -*-\ndef f():\n    return 'éè'\n".encode("latin-1")
+    with pytest.raises(ValueError, match="cannot be written in iso-8859-1"):
+        recipes.write_source(latin, "# -*- coding: latin-1 -*-\nx = '€'\n", recipes.stamp(latin))
+    assert "éè" in latin.read_bytes().decode("latin-1")
+
+
+def test_an_editor_s_text_is_not_written_over_a_file_changed_since_it_was_read():
+    path = write("lab.py", "def a():\n    return 1\n")
+    stamp = recipes.stamp(path)
+    path.write_text("def a():\n    return 22\n")  # (someone else, meanwhile)
+    with pytest.raises(ValueError, match=r"^lab.py changed on disk \(since it was read\): nothing was written"):
+        recipes.write_source(path, "def a():\n    return 3\n", stamp)
+    with pytest.raises(ValueError, match="lab.py changed on disk"):
+        recipes.write_span(path, 2, 2, "    return 3", stamp)
+    assert path.read_text() == "def a():\n    return 22\n"
+    with pytest.raises(ValueError, match=r"changed on disk \(a file of that name was made meanwhile\)"):
+        recipes.write_source(path, "x = 1\n", None)  # (None: a new file)
+    gone = path.with_name("gone.py")
+    with pytest.raises(ValueError, match=r"gone.py changed on disk \(it is not there any more\)"):
+        recipes.write_source(gone, "x = 1\n", (1, 2))
+    assert not gone.exists()
+    fresh = recipes.folder() / "sub" / "new.py"  # a new file (and its folder): as open() makes it
+    stamp = recipes.write_source(fresh, "def new():\n    return 'new'\n", None)
+    assert stamp == recipes.stamp(fresh) and fresh.read_text() == "def new():\n    return 'new'\n"
+    assert fresh.stat().st_mode & 0o777 == 0o666 & ~tomlfile._umask()
+
+
+def test_a_recipe_s_lines_are_written_back_into_its_file_as_they_are_shown():
+    path = write("lab.py", '"""Lab."""\nimport insthub\n\n\n@recipe(dangerous=True)\ndef a():\n    return 1\n\x0c\n'
+                           "def b():\n    return 2\n")
+    found = by_name(recipes.read_file(path)[0])
+    assert found["a"].span == (5, 7) and found["b"].span == (9, 10)
+    assert found["b"].source() == "def b():\n    return 2"  # (a form feed is no line end to Python)
+    stamp = recipes.stamp(path)
+    stamp = recipes.write_span(path, *found["a"].span, "def a(x=1):\n    return x\n", stamp)  # (\n at the end: ends it)
+    assert path.read_text() == ('"""Lab."""\nimport insthub\n\n\ndef a(x=1):\n    return x\n\x0c\n'
+                                "def b():\n    return 2\n")
+    stamp = recipes.write_span(path, 8, 9, "def b():\n    y = 2\n    return y", stamp)  # (more lines than it had)
+    assert path.read_text().endswith("\x0c\ndef b():\n    y = 2\n    return y\n")
+    stamp = recipes.write_span(path, 5, 7, "", stamp)  # "": the lines go
+    assert path.read_text() == '"""Lab."""\nimport insthub\n\n\ndef b():\n    y = 2\n    return y\n'
+    with pytest.raises(ValueError, match="lab.py has no lines 7 to 12"):
+        recipes.write_span(path, 7, 12, "x = 1", stamp)
+    crlf = write("crlf.py", "")
+    crlf.write_bytes(b"\xef\xbb\xbfdef c():\r\n    return 1\r\n\r\ndef d():\r\n    return 2\r\n")
+    recipes.write_span(crlf, 4, 5, "def d():\n    return 4", recipes.stamp(crlf))
+    assert crlf.read_bytes() == b"\xef\xbb\xbfdef c():\r\n    return 1\r\n\r\ndef d():\r\n    return 4\r\n"
+
+
+def test_a_recipe_s_lines_written_back_leave_every_other_line_end_as_it_was():
+    mixed = write("mixed.py", "")  # (a Windows editor and a Linux tool both touched it)
+    mixed.write_bytes(b"import insthub\n\r\ndef a():\r\n    return 1\r\n\r\ndef b():\n    return 2\r\n")
+    recipes.write_span(mixed, 3, 4, "def a():\n    return 10\n", recipes.stamp(mixed))
+    assert mixed.read_bytes() == b"import insthub\n\r\ndef a():\r\n    return 10\r\n\r\ndef b():\n    return 2\r\n"
+    recipes.write_span(mixed, 6, 7, "def b():\n    x = 3\n    return x", recipes.stamp(mixed))
+    assert mixed.read_bytes() == b"import insthub\n\r\ndef a():\r\n    return 10\r\n\r\ndef b():\n    x = 3\n" \
+                                 b"    return x\r\n"                      # (each new line: the end of the first)
+    old_mac = write("mac.py", "")
+    old_mac.write_bytes(b"def a():\r    return 1\r\rdef b():\r    return 2\r")
+    recipes.write_span(old_mac, 1, 2, "def a():\n    return 3", recipes.stamp(old_mac))
+    assert old_mac.read_bytes() == b"def a():\r    return 3\r\rdef b():\r    return 2\r"  # (its last line end too)
+    plain = write("plain.py", "def a():\n    return 1\n")                # lines put before the last one, ""
+    recipes.write_span(plain, 3, 2, "\ndef b():\n    return 2", recipes.stamp(plain))
+    assert plain.read_text() == "def a():\n    return 1\n\ndef b():\n    return 2\n"
+    no_end = write("no_end.py", "def a():\r\n    return 1")
+    recipes.write_span(no_end, 3, 2, "x = 1", recipes.stamp(no_end))  # (after a last line with no end: it gets one)
+    assert no_end.read_bytes() == b"def a():\r\n    return 1\r\nx = 1"
+    for text, first, last, new in (("a\nb\nc\n", 2, 2, "B"), ("a\nb\nc", 3, 3, "C\n"), ("a\nb\n", 1, 0, "z"),
+                                   ("a\nb\nc\n", 1, 3, ""), ("a\nb", 2, 2, ""), ("a\n", 1, 2, "x\ny")):
+        path = write("lf.py", text)  # (a file of \n only: as "\n".join() of its lines would be)
+        lines = text.split("\n")
+        recipes.write_span(path, first, last, new, recipes.stamp(path))
+        want = "\n".join([*lines[:first - 1], *(new.removesuffix("\n").split("\n") if new else []), *lines[last:]])
+        assert path.read_text() == want, (text, first, last, new)
+
+
+def test_what_was_read_of_a_file_is_read_again_once_an_editor_wrote_it():
+    path = write("lab.py", "def a():\n    return 1\n")
+    assert [r.name for r in recipes.available()[0]] == ["a"]
+    before = path.stat()
+    recipes.write_source(path, "def b():\n    return 2\n", recipes.stamp(path))  # (the same size)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))  # (and the same time: a coarse clock)
+    assert recipes.stamp(path) == (before.st_mtime_ns, before.st_size)
+    assert [r.name for r in recipes.available()[0]] == ["b"] and recipes.run("b") == 2
+
+
+def test_an_editor_writes_through_its_own_links_only_and_not_a_read_only_file(tmp_path, monkeypatch):
+    real = tmp_path / "repo" / "lab.py"
+    real.parent.mkdir()
+    real.write_text("def a():\n    return 1\n")
+    link = recipes.folder() / "lab.py"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(real)
+    recipes.write_source(link, "def a():\n    return 2\n", recipes.stamp(link))  # this user's link: followed
+    assert link.is_symlink() and real.read_text() == "def a():\n    return 2\n"
+    lstat = os.lstat
+
+    def made_by_another(path, *a, **kw):  # as if another user had made the link
+        st = lstat(path, *a, **kw)
+        if os.path.abspath(path) != str(link):
+            return st
+        return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, st.st_uid + 4242, st.st_gid,
+                               st.st_size, int(st.st_atime), int(st.st_mtime), int(st.st_ctime)))
+
+    monkeypatch.setattr(os, "lstat", made_by_another)
+    for write_back in (lambda: recipes.write_source(link, "x = 1\n", recipes.stamp(link)),
+                       lambda: recipes.write_span(link, 1, 1, "x = 1", recipes.stamp(link))):
+        with pytest.raises(PermissionError, match="made by another user"):
+            write_back()
+    monkeypatch.undo()
+    assert real.read_text() == "def a():\n    return 2\n"
+    real.chmod(0o444)
+    try:
+        if os.access(real, os.W_OK):
+            pytest.skip("root may write anything")
+        with pytest.raises(PermissionError, match="read-only"):
+            recipes.write_source(link, "x = 1\n", recipes.stamp(link))
+        assert real.read_text() == "def a():\n    return 2\n" and sorted(p.name for p in real.parent.iterdir()) == \
+            ["lab.py"]
+    finally:
+        real.chmod(0o644)
+
+
+def test_the_devices_of_a_half_typed_buffer_are_found_where_its_lines_are():
+    source = textwrap.dedent('''\
+        import insthub
+        from insthub import device as d
+        lab = insthub.device("sa")
+
+        def f(x):
+            synth = insthub.device("synth").with_timeout(2)
+            h = synth
+            sc = d("scope")
+            fast = lab.bus.with_timeout(1)
+            synth.fr
+            y = synth.sweep(
+                start_mhz=1,
+                st
+
+        def g(lab):
+            q = insthub.device("q")
+            q.
+        ''')
+    whole = {"synth": "synth", "h": "synth", "sc": "scope", "fast": "sa", "lab": "sa"}
+    assert recipes.bindings(source, 3) == {}  # (its own line, cut: not yet bound)
+    assert recipes.bindings(source, 4) == {"lab": "sa"}
+    assert recipes.bindings(source, 10) == whole  # (the call left open below it: cut there)
+    assert recipes.bindings(source, 13) == whole  # (in that call: cut from where it opens)
+    assert recipes.bindings(source, 17) == {"q": "q"}  # (g's own lab is not the device)
+    assert recipes.bindings("x = (\n", 1) == {} and recipes.bindings("", 1) == {}
+    assert recipes.bindings("def f(:\n", 1) == {}
+    assert recipes.bindings('import insthub\nx = insthub.device(name)\ny = insthub.device("y")\n', 4) == {"y": "y"}
+    beside = write("devices.py", 'import insthub\nlaser = insthub.device("synth")\n')
+    buffer = "import devices\nfrom devices import laser as l2\n\ndef f():\n    devices.laser\n"
+    assert recipes.bindings(buffer, 5) == {}  # (a buffer that is no file has nothing beside it)
+    assert recipes.bindings(buffer, 5, beside.with_name("lab.py")) == {"l2": "synth"}

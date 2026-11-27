@@ -13,7 +13,9 @@ dependencies = ["numpy>=1.24", "msgpack>=1.0"]
 
 [project.optional-dependencies]
 # Live plotting (insthub.qt, `insthub view`). pyqtgraph works with PyQt5, PyQt6 or PySide6.
-gui = ["pyqtgraph>=0.13", "PyQt6>=6.5"]
+# pygments colours the code boxes of `insthub gui` (editor.py; 2.17 is the first whose TOML lexer
+# knows strings over lines; <3: editor.py runs a copy of its lexer loop).
+gui = ["pyqtgraph>=0.13", "PyQt6>=6.5", "pygments>=2.17,<3"]
 # Plots for AI agents (`insthub mcp`, plot=true). The MCP server itself needs nothing extra.
 mcp = ["matplotlib>=3.6"]
 dev = ["pytest>=8"]

@@ -23,7 +23,7 @@ Nothing here knows about servers or devices; manager.py fills these widgets in.
 Colours: the window, cards and text come from the theme.  A status ("good",
 "busy", "bad" or "idle") has a fixed colour (STATUS) and always comes with a
 word, so colour is never the only signal.  Series colours are the validated categorical palette that
-`insthub view` uses too.
+`insthub view` uses too, and that the code boxes (editor.py) colour code with.
 """
 from __future__ import annotations
 

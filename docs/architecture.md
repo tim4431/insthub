@@ -398,12 +398,17 @@ flowchart TB
     controls["<b>controls.py</b><br/>a device's settings and commands<br/>(panels embed them too)"]
     forms["<b>forms.py</b><br/>the dialogs that set things up"]
     inventory["<b>inventory.py</b><br/>what is known of servers and devices,<br/>and how it is asked (no Qt)"]
+    editor["<b>editor.py</b><br/>code in colour, with completions<br/>(what they offer: complete.py, no Qt)"]
     widgets["<b>widgets.py</b><br/>colours, icons, tiles<br/>(knows nothing of insthub)"]
     manager --> pages
     manager --> forms
     manager --> inventory
     pages --> inventory
     pages --> controls
+    pages --> editor
+    forms --> editor
+    controls --> editor
+    editor --> widgets
     controls --> widgets
     pages --> widgets
     forms --> widgets
@@ -474,6 +479,12 @@ sequenceDiagram
   writes anew a unit an older insthub wrote), a server the window started by
   restarting it. With each scan, the worker also asks whether the window's
   own insthub code changed since it started (`extensions.outdated_here`).
+- **Code and config files** are shown in colour and changed in the window
+  (`editor.py`). What a box offers as you type comes from the `describe()`
+  that each probe brought back (`complete.py`), so typing asks no server.
+  A file shown is looked at about once a second, by its modification time
+  and size: a change made elsewhere is shown, but never over edits not
+  saved, and a save writes only over the version that was read.
 - **What the window starts** (servers, the live view, UIs) runs in a session
   of its own, so it outlives the window, and writes its output to a log file
   in the runtime folder (`inventory.spawn`). When one of them ends with an

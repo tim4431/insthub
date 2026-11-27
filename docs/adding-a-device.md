@@ -360,8 +360,13 @@ The server reads its config file only when it starts. To change a setting:
   `insthub service restart lab`, or Ctrl-C and `insthub serve lab.toml` again.
   The same goes for the driver's code: the server loads it when it starts.
   Until it restarts, `insthub list` and the window mark it out of date (see
-  [after changing code](running-servers.md#after-changing-code)).
-- **Or in the window:** on the server's page, **⋯ → Edit lab.toml...**, or
+  [after changing code](running-servers.md#after-changing-code)). The window
+  edits the file as text too: on the server's page, **⋯ → Open lab.toml as
+  text** shows it in colour, offers insthub's keys, your driver's arguments
+  and their values as you type, underlines what is wrong, and offers to
+  restart the server once it is saved (see [editing in the
+  window](guide.md#editing-in-the-window)).
+- **Or in a form in the window:** on the server's page, **⋯ → Edit lab.toml...**, or
   on a device's page, **⋯ → Edit in lab.toml...** (each named after the
   server's config file; the same items are in the menu of its card and of
   its tiles). It is the form of New

@@ -170,6 +170,14 @@ def test_gui_without_qt_says_how_to_get_it(capsys, monkeypatch):
     assert '/insthub[gui,mcp]"' in cli.qt_hint("x")                       # keeps the extras it had
 
 
+def test_the_qt_hint_adds_what_the_gui_extra_has(monkeypatch):
+    from insthub import service
+
+    for kind in ("pipx", None):  # (what the code boxes are coloured with too: Pygments)
+        monkeypatch.setattr(service, "tool_environment", lambda prefix=None, kind=kind: kind)
+        assert cli.qt_hint("x").endswith(" pyqtgraph PyQt6 pygments")
+
+
 def test_pause_and_resume(server, capsys):
     code, out, _ = run(capsys, "pause", "scope")
     assert code == 0 and "scope: paused" in out and "insthub resume scope" in out
