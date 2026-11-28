@@ -1,48 +1,26 @@
 """The code boxes (editor.py), run without a display: colours line by line, the editing keys, the
 popup of completions (from small fake sources), problems, themes, and what a file keeps."""
-import dataclasses
-import importlib
 import logging
 import re
 import sys
-import time
 from pathlib import Path
 
 import pytest
 
 pytest.importorskip("insthub.qt", exc_type=ImportError)  # needs a Qt binding
 
+from qt_helpers import QTest, active, key, offered, spin, type_text
+
 from insthub import editor, qt
 from insthub import widgets as ui
+from insthub.complete import Item, Problem  # (what the editor is given: it reads them by name)
 
 QtCore, QtGui, QtWidgets = qt.QtCore, qt.QtGui, qt.QtWidgets
 Qt = QtCore.Qt
-QTest = importlib.import_module(qt.BINDING + ".QtTest").QTest
 ROOT = Path(__file__).resolve().parent.parent
 NONE = Qt.KeyboardModifier.NoModifier
 CTRL = Qt.KeyboardModifier.ControlModifier
 SHIFT = Qt.KeyboardModifier.ShiftModifier
-
-
-@dataclasses.dataclass(frozen=True)
-class Item:  # (as complete.Item: the editor reads these by name)
-    text: str
-    kind: str = "name"
-    detail: str = ""
-    doc: str = ""
-    insert: str | None = None
-    danger: bool = False
-    again: bool = False
-    back: int = 0
-
-
-@dataclasses.dataclass(frozen=True)
-class Problem:  # (as complete.Problem)
-    line: int
-    col: int
-    end_col: int | None
-    message: str
-    severity: str = "error"
 
 
 MEMBERS = [Item("frequency", "property", "MHz"), Item("format_name", "method"), Item("power", "property", "dBm"),
@@ -62,24 +40,14 @@ FAILURES: list = []  # what the editor logged as failed in a test (it logs inste
 
 
 @pytest.fixture(autouse=True)
-def app():
-    """The application, the light theme for each test, Qt's offscreen notes kept out of the output,
-    and no failure the editor logged."""
-    application = qt.application()
-
-    def note(mode, context, message):
-        if "This plugin does not support" not in message:
-            sys.stderr.write(message + "\n")
-
-    before = QtCore.qInstallMessageHandler(note)
-    ui.use(ui.LIGHT)
+def app(qt_app):
+    """The application in the light theme, Qt's offscreen notes kept out of the output (qt_app,
+    conftest.py), and after each test no window left open and no failure the editor logged."""
     handler = _Failures()
     logging.getLogger("insthub").addHandler(handler)
     FAILURES.clear()
-    yield application
+    yield qt_app
     logging.getLogger("insthub").removeHandler(handler)
-    QtCore.qInstallMessageHandler(before)
-    ui.use(ui.LIGHT)
     for widget in QtWidgets.QApplication.topLevelWidgets():
         widget.close()
     assert not FAILURES, FAILURES
@@ -92,27 +60,6 @@ class _Failures(logging.Handler):
     def emit(self, record):
         if "code editor" in record.getMessage():
             FAILURES.append(record.getMessage())
-
-
-def spin(seconds, until=lambda: False):
-    end = time.monotonic() + seconds
-    while time.monotonic() < end and not until():
-        QtWidgets.QApplication.processEvents()
-        time.sleep(0.01)
-    return until()
-
-
-def key(widget, k, mods=NONE, text=""):
-    for kind in (QtCore.QEvent.Type.KeyPress, QtCore.QEvent.Type.KeyRelease):
-        QtWidgets.QApplication.sendEvent(widget, QtGui.QKeyEvent(kind, k, mods, text))
-
-
-def type_text(widget, text):
-    for ch in text:
-        if ch == "\n":
-            key(widget, Qt.Key.Key_Return, text="\r")
-        else:
-            key(widget, ord(ch.upper()) if ch.isalpha() else ord(ch), text=ch)
 
 
 def made(marked, language="python", **options):
@@ -141,7 +88,8 @@ def select(box, start, end):
 
 
 def in_window(*widgets):
-    """The widgets in a window that is shown and active (focus and shortcuts need one)."""
+    """The widgets in a window that is shown and active (focus and shortcuts need one), the focus in
+    the first."""
     window = QtWidgets.QMainWindow()
     page = QtWidgets.QWidget()
     layout = QtWidgets.QVBoxLayout(page)
@@ -149,16 +97,14 @@ def in_window(*widgets):
         layout.addWidget(widget)
     window.setCentralWidget(page)
     window.resize(640, 420)
-    window.show()
-    window.activateWindow()
-    QTest.qWaitForWindowActive(window)
-    widgets[0].setFocus()
-    spin(0.05, lambda: QtWidgets.QApplication.focusWidget() is widgets[0])
+    active(window, widgets[0])
     return window
 
 
 def role_at(box, line, col):
-    """The role (keyword, string, ...) the highlighter gave a character, or None."""
+    """The role (keyword, string, ...) the highlighter gave a character, or None.  A box that was
+    not shown is coloured first, as it is once it shows."""
+    box._lexed()
     block = box.document().findBlockByNumber(line)
     for r in block.layout().formats():
         if r.start <= col < r.start + r.length:
@@ -528,9 +474,9 @@ def test_typing_opens_the_popup_and_tab_takes_the_item_as_one_step():
     box = made("x = |", source=members)
     window = in_window(box)
     type_text(box, "synth.")
-    assert popup_open(box) and [i.text for i in popup_of(box).items] == [i.text for i in MEMBERS]
+    assert offered(box) == [i.text for i in MEMBERS]
     type_text(box, "f")
-    assert [i.text for i in popup_of(box).items] == ["frequency", "format_name"]
+    assert offered(box) == ["frequency", "format_name"]
     assert popup_of(box).current().text == "frequency"
     assert QtWidgets.QApplication.focusWidget() is box  # (the popup never takes the keyboard)
     key(box, Qt.Key.Key_Down)
@@ -560,6 +506,21 @@ def test_enter_takes_the_item_or_starts_a_line_as_the_box_says():
     key(box, Qt.Key.Key_Return, text="\r")
     assert shown(box) == "x = synth.po\n|" and not popup_open(box)
     window.close()
+
+
+def test_in_toml_enter_starts_a_line_unless_the_box_says_it_takes_the_item():
+    def values(text, pos, explicit):  # (a value offered from what is typed: the default 1000 for 100)
+        m = re.search(r"\d+$", text[:pos])
+        return (m.start(), [Item("1000", "value")]) if m else None
+
+    for options, after in (({}, "points = 100\n|"), ({"accept_on_enter": True}, "points = 1000|")):
+        box = made("points = |", "toml", source=values, **options)
+        window = in_window(box)
+        type_text(box, "100")
+        assert popup_open(box)
+        key(box, Qt.Key.Key_Return, text="\r")
+        assert shown(box) == after, options
+        window.close()
 
 
 def test_esc_closes_the_popup_and_not_the_window_s_page():
@@ -604,7 +565,7 @@ def test_ctrl_space_asks_explicitly_and_again_asks_once_more():
     assert asked == [("", True)] and popup_open(box)
     key(box, Qt.Key.Key_Tab, text="\t")
     assert shown(box) == "lazy = |" and asked[-1] == ("lazy = ", False)
-    assert popup_open(box) and [i.text for i in popup_of(box).items] == ["true", "false"]
+    assert offered(box) == ["true", "false"]
     key(box, Qt.Key.Key_Tab, text="\t")
     assert shown(box) == "lazy = true|" and not popup_open(box)
     window.close()
@@ -657,7 +618,7 @@ def test_a_one_line_field_completes_on_tab_and_moves_on_without():
     QTest.keyClick(line, Qt.Key.Key_Tab)
     assert line.text() == "VPP gain=" and QtWidgets.QApplication.focusWidget() is line
     type_text(line, "2 ch")
-    assert popup_open(line) and [i.text for i in popup_of(line).items] == ["channel=", "chunk="]
+    assert offered(line) == ["channel=", "chunk="]
     QTest.keyClick(line, Qt.Key.Key_Down)
     QTest.keyClick(line, Qt.Key.Key_Tab)
     assert line.text() == "VPP gain=2 chunk=" and not popup_open(line)
@@ -721,11 +682,17 @@ def test_the_gutter_counts_from_the_first_line_and_grows_with_its_digits():
 
 
 def test_the_current_line_and_the_matching_bracket_are_marked():
-    box = made('f(")", [b])|')
-    marks = box.extraSelections()
+    code = 'f(\n    ")",  # )\n\n    x)'  # (lines away, past one in a string and one in a comment)
+    near, far, none = made('f(")", [b])|'), made(code + "|"), made("x = (|1,\n" + "y = f(2)\n" * 50)
+    assert len(near.extraSelections()) == 1 and near._highlighter is None  # (the bracket waits for the
+    window = in_window(near, far, none)                                    # colours: they come on show)
+    marks = near.extraSelections()
     assert marks[0].format.property(QtGui.QTextFormat.Property.FullWidthSelection)
     brackets = sorted(m.cursor.selectionStart() for m in marks[1:])
     assert brackets == [1, 10]  # (the ")" in the string does not count)
+    assert sorted(m.cursor.selectionStart() for m in far.extraSelections()[1:]) == [1, len(code) - 1]
+    assert len(none.extraSelections()) == 1  # (none to match: no mark but the current line's)
+    window.close()
 
 
 def test_the_checker_runs_after_the_typing_stops():
@@ -785,6 +752,7 @@ def test_a_new_theme_recolours_the_code_and_the_marks_without_saying_it_changed(
     box.textChanged.connect(lambda: changed.append(1))
 
     def colours():
+        box._lexed()  # (as when it is shown)
         keyword = next(r.format.foreground().color().name() for r in box.document().firstBlock().layout().formats()
                        if r.format.stringProperty(editor._ROLE_PROP) == "keyword")
         diff = next(m.format.background().color() for m in box.extraSelections()
@@ -811,8 +779,8 @@ def test_a_new_theme_recolours_the_code_and_the_marks_without_saying_it_changed(
 
 def test_syntax_colours_read_well_in_both_themes():
     for t in (ui.LIGHT, ui.DARK):
-        for role in editor._ROLE_COLOURS:
-            colour = editor._role_colour(role, t)
+        for role, source in editor._ROLE_COLOURS.items():
+            colour = editor._colour(source, t)
             assert editor._contrast(colour, QtGui.QColor(t.inset)) >= 4.5, (t.name, role)
 
 
@@ -873,8 +841,12 @@ def test_the_matches_follow_an_edit_while_the_find_bar_is_open():
     assert box._find.count.text() == "1 of 3"
     box.setFocus()
     box.moveCursor(QtGui.QTextCursor.MoveOperation.End)
+    searched = []
+    box._find._find_all = lambda find=box._find._find_all: searched.append(1) or find()
     type_text(box, "gamma")
-    assert len(box._find.matches) == 5 and box._find.count.text() == "5 found"
+    assert searched == []  # (not at each key: once the typing stops for a moment)
+    assert spin(2, lambda: searched)
+    assert searched == [1] and len(box._find.matches) == 5 and box._find.count.text() == "5 found"
     window.close()
 
 
@@ -885,11 +857,10 @@ def test_without_pygments_it_still_edits_and_completes(monkeypatch, caplog):
         monkeypatch.setitem(sys.modules, name, None)
     with caplog.at_level(logging.WARNING, "insthub"):
         box = made("def f():|", source=members)
-        editor.CodeEdit("toml")
+        window = in_window(box, editor.CodeEdit("toml"))  # (shown: each would be coloured now)
     assert box._highlighter is None
     assert [r.getMessage() for r in caplog.records if "without colours" in r.getMessage()] != []
     assert len(caplog.records) == 1  # (one line, once)
-    window = in_window(box)
     key(box, Qt.Key.Key_Return, text="\r")
     type_text(box, 'x = ("a b')
     assert shown(box) == 'def f():\n    x = ("a b|")'
@@ -944,6 +915,56 @@ def test_a_text_holding_what_qt_keeps_only_as_a_line_break_is_not_to_edit():
         box = editor.CodeEdit("python")
         box.load_text(text)
         assert editor.unkeepable(text) == "" and box.text_for_save() == text, repr(ch)
+
+
+def test_a_text_it_cannot_keep_is_read_only_whatever_the_caller_says():
+    box = editor.CodeEdit("python")
+    box.load_text('x = 1\nNOTE = "a b"\n')
+    assert box.isReadOnly() and box.read_only_reason.startswith("line 2 holds the character U+2029")
+    box.set_read_only("")  # (the caller has nothing against it: still read-only)
+    assert box.isReadOnly() and box.read_only_reason.startswith("line 2 holds")
+    box.set_read_only("the file is not yours to write")  # (the caller's reason first)
+    assert box.read_only_reason == "the file is not yours to write"
+    box.load_text("x = 1\n")
+    assert box.isReadOnly() and box.read_only_reason == "the file is not yours to write"
+    box.set_read_only("")
+    assert not box.isReadOnly() and box.read_only_reason == "" and box.isUndoRedoEnabled()
+    box.load_text("a b")
+    assert box.isReadOnly()
+    box.setPlainText("x = 2")  # (no longer the text load_text was given)
+    assert not box.isReadOnly() and box.read_only_reason == ""
+    box.setReadOnly(True)  # (QPlainTextEdit's way, with a reason set beside it, still works)
+    box.read_only_reason = "shown to read"
+    assert box.isReadOnly() and box.read_only_reason == "shown to read"
+    box.setReadOnly(False)
+    assert not box.isReadOnly() and not box.is_dirty()
+
+
+def test_go_to_puts_the_cursor_on_a_line_of_the_text_and_a_reload_keeps_it_there():
+    box = made("|a = 1\nb = '\U0001f600x'\nc\n", first_line=40)
+    box.go_to(2, 6)  # (line 2 of the text, from 1, whatever the gutter shows; before character 6, the x)
+    assert shown(box) == "a = 1\nb = '\U0001f600|x'\nc\n"
+    box.go_to(1, 99)  # (past the end of the line: at its end)
+    assert shown(box) == "a = 1|\nb = '\U0001f600x'\nc\n"
+    box.go_to(99)
+    assert box.textCursor().blockNumber() == box.blockCount() - 1
+    box.go_to(2, 6)
+    box.load_text("a = 1\nb = '\U0001f600x' + y\nc\n", keep_place=True)
+    assert shown(box) == "a = 1\nb = '\U0001f600|x' + y\nc\n"
+    type_text(box, "y")
+    box.revert()  # (the column the cursor had, in the text as it was)
+    assert shown(box) == "a = 1\nb = '\U0001f600x|' + y\nc\n"
+
+
+def test_colours_come_once_a_box_is_shown_not_when_it_is_made():
+    pytest.importorskip("pygments")
+    box = editor.CodeEdit("python", read_only=True)
+    box.setPlainText("def f():\n    return 1\n")
+    assert box._highlighter is None  # (Pygments is not needed for a box nobody has seen)
+    window = in_window(box)
+    formats = box.document().firstBlock().layout().formats()
+    assert {"keyword", "function"} <= {r.format.stringProperty(editor._ROLE_PROP) for r in formats}
+    window.close()
 
 
 def test_a_snippet_puts_the_cursor_in_its_quotes_and_its_closer_is_typed_over():
@@ -1150,7 +1171,7 @@ def test_a_read_only_line_completes_nothing_and_a_panel_s_draws_in_its_own_colou
     line.setReadOnly(True)
     key(line, Qt.Key.Key_Space, CTRL, " ")
     assert not line._completion.is_open()
-    line._completion.take(Item("frequency="), 0)
+    line._completion.take(Item("frequency=", "param"), 0)
     assert line.text() == "fr"
     line.setReadOnly(False)
     line.set_theme(ui.DARK)                                                   # (a panel on a dark desktop)
@@ -1158,6 +1179,42 @@ def test_a_read_only_line_completes_nothing_and_a_panel_s_draws_in_its_own_colou
     assert line._completion.is_open() and ui.current() is ui.LIGHT
     image = line._completion.popup.grab().toImage()
     assert image.pixelColor(3, 2).name() == QtGui.QColor(ui.DARK.surface).name()
+    window.close()
+
+
+def test_the_popup_is_drawn_in_the_theme_of_a_panel_it_is_in():
+    panel = QtWidgets.QWidget()
+    panel.theme = ui.DARK  # (as controls._Part has, in a panel in another program on a dark desktop)
+    box = made("x = |", source=members)
+    line = editor.CodeLine(lambda text, pos, explicit: (0, [Item("frequency=", "param")]))
+    inside = QtWidgets.QVBoxLayout(panel)
+    inside.addWidget(box)
+    inside.addWidget(line)
+    for widget in (box, line):
+        active(panel, widget)  # (the panel a window of its own)
+        key(widget, Qt.Key.Key_Space, CTRL, " ")
+        assert popup_open(widget) and ui.current() is ui.LIGHT
+        image = popup_of(widget).grab().toImage()
+        assert image.pixelColor(3, 2).name() == QtGui.QColor(ui.DARK.surface).name(), widget
+        widget._completion.close()
+    panel.close()
+
+
+def test_a_box_that_fits_its_lines_is_as_tall_as_them_from_the_least_to_the_most():
+    box = editor.CodeEdit("toml", gutter=False, fit_lines=(3, 8))
+    window = in_window(box)
+    window.setStyleSheet(ui.stylesheet(ui.LIGHT, 10.0))  # (its margins: the window's stylesheet's)
+    spin(0.05)
+    least = box.height()
+    assert least == box.height_for(3)  # (one line: the least)
+    box.setPlainText("\n".join(f"k{n} = {n}" for n in range(5)))
+    assert box.height() == box.height_for(5)
+    box.setPlainText("\n".join(f"k{n} = {n}" for n in range(20)))
+    assert box.height() == box.height_for(8)  # (the most: beyond, it scrolls)
+    assert abs(box.height_for(5) - box.height_for(4) - QtGui.QFontMetricsF(box.font()).lineSpacing()) <= 1
+    box.setPlainText("wide = '" + "x" * 400 + "'")
+    spin(0.05)
+    assert box.height() == box.height_for(3) > least  # (and its scroll bar, under the line too wide)
     window.close()
 
 

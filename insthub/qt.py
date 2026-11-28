@@ -61,6 +61,7 @@ def _load():
 
 BINDING, QtCore, QtGui, QtWidgets = _load()
 Signal = getattr(QtCore, "pyqtSignal", None) or QtCore.Signal
+QAction = getattr(QtGui, "QAction", None) or QtWidgets.QAction  # QtWidgets in Qt 5
 
 
 class Watcher(QtCore.QObject):

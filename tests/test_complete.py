@@ -46,11 +46,16 @@ def _no_failure_logged(caplog):
     assert not [r for r in caplog.records if r.name == "insthub.complete"]
 
 
+def _asked(source, marked: str, explicit: bool):
+    """(the text, the cursor's place, what `source` offers there), for the cursor at "|" of `marked`."""
+    pos = marked.index("|")
+    text = marked[:pos] + marked[pos + 1:]
+    return text, pos, source(text, pos, explicit)
+
+
 def at(source, text: str, explicit: bool = False):
     """(the prefix the items replace, their texts), for the cursor at "|" of `text`; None: no popup."""
-    pos = text.index("|")
-    text = text[:pos] + text[pos + 1:]
-    found = source(text, pos, explicit)
+    text, pos, found = _asked(source, text, explicit)
     if found is None:
         return None
     start, items = found
@@ -59,8 +64,7 @@ def at(source, text: str, explicit: bool = False):
 
 
 def items(source, text: str, explicit: bool = False) -> dict[str, Item]:
-    pos = text.index("|")
-    found = source(text[:pos] + text[pos + 1:], pos, explicit)
+    found = _asked(source, text, explicit)[2]
     return {} if found is None else {i.text: i for i in found[1]}
 
 
@@ -83,6 +87,19 @@ def test_ranking_is_vs_code_s_the_first_letter_starts_a_word_runs_and_case_count
     assert [i.text for i in complete.rank("fr", mixed)] == ["frequency", "frame", "from", "frozenset"]
     kept = complete.rank("pr", [Item("print", "name"), Item("print", "builtin"), Item("probe", "device")])
     assert [(i.text, i.kind) for i in kept] == [("probe", "device"), ("print", "builtin")]  # (one per text)
+
+
+def test_each_item_ranked_says_where_the_letters_typed_are():
+    def matched(prefix, text):
+        return complete.rank(prefix, [Item(text, "name")])[0].matched
+
+    assert matched("fs", "fast_scan") == (0, 5)  # (the start of a word, not the "s" of fast)
+    assert matched("ab", "a_ab") == (2, 3)  # (where it matches best: a run)
+    assert matched("SS", "SimSynth") == (0, 3) and matched("fr", "set_frequency") == (4, 5)
+    assert matched("", "x") == ()
+    assert Item("x", "name", matched=(0,)) == Item("x", "name")  # (no part of what an item is)
+    found = items(complete.python_source(), HEAD + "    np.lins|")["linspace"]
+    assert found.detail and found.matched == (0, 1, 2, 3)  # (kept when its signature is added)
 
 
 # ---------------------------------------------------------------- Python
@@ -286,6 +303,49 @@ def test_a_half_typed_buffer_still_completes(described):
                 complete.python_source(PyContext(devices=described))(text, pos, explicit)  # (never raises)
 
 
+def devices_at(text: str, line: int, path: str | None = None) -> dict[str, str]:
+    """The variables offered as devices (name -> device), the cursor at the start of line `line`."""
+    pos = sum(len(row) + 1 for row in text.split("\n")[:line - 1])
+    found = complete.python_source(PyContext(path=path))(text, pos, True)
+    offered = found[1] if found else []
+    return {i.text: i.detail.removeprefix("device ") for i in offered if i.kind == "device"}
+
+
+def test_the_devices_of_a_half_typed_buffer_are_found_where_its_lines_are(tmp_path):
+    source = textwrap.dedent('''\
+        import insthub
+        from insthub import device as d
+        lab = insthub.device("sa")
+
+        def f(x):
+            synth = insthub.device("synth").with_timeout(2)
+            h = synth
+            sc = d("scope")
+            fast = lab.bus.with_timeout(1)
+            synth.fr
+            y = synth.sweep(
+                start_mhz=1,
+                st
+
+        def g(lab):
+            q = insthub.device("q")
+            q.
+        ''')
+    whole = {"synth": "synth", "h": "synth", "sc": "scope", "fast": "sa", "lab": "sa"}
+    assert devices_at(source, 3) == {}  # (its own line, cut: not yet bound)
+    assert devices_at(source, 4) == {"lab": "sa"}
+    assert devices_at(source, 10) == whole  # (the call left open below it: cut there)
+    assert devices_at(source, 13) == whole  # (in that call: cut from where it opens)
+    assert devices_at(source, 17) == {"q": "q"}  # (g's own lab is not the device)
+    assert devices_at("x = (\n", 1) == {} and devices_at("", 1) == {}
+    assert devices_at("def f(:\n", 1) == {}
+    assert devices_at('import insthub\nx = insthub.device(name)\ny = insthub.device("y")\n', 4) == {"y": "y"}
+    (tmp_path / "devices.py").write_text('import insthub\nlaser = insthub.device("synth")\n')
+    buffer = "import devices\nfrom devices import laser as l2\n\ndef f():\n    devices.laser\n"
+    assert devices_at(buffer, 5) == {}  # (a buffer that is no file has nothing beside it)
+    assert devices_at(buffer, 5, str(tmp_path / "lab.py")) == {"l2": "synth"}
+
+
 def test_every_position_of_a_recipes_file_can_be_completed(described):
     text = (HERE / "examples" / "sim_recipes.py").read_text()
     src = complete.python_source(PyContext(devices=described))
@@ -472,13 +532,11 @@ def test_a_builtin_s_parameters_are_offered_though_it_is_used_elsewhere():
 
 
 def test_a_line_that_opens_a_block_is_read_the_fast_way(monkeypatch):
-    from insthub import recipes
-
     body = "".join(f"\n        x{i} = {i}" for i in range(40))
     text = "import insthub\n\n\ndef f():" + "".join(f"\n    for i in range({i}):{body}" for i in range(10))
     parsed = []
-    real = recipes._parsed
-    monkeypatch.setattr(recipes, "_parsed", lambda source: parsed.append(1) or real(source))
+    real = complete._parsed
+    monkeypatch.setattr(complete, "_parsed", lambda source: parsed.append(1) or real(source))
     src = complete.python_source(PyContext())
     pos = text.index("range(5):") + len("range(5):")
     src(text, pos, True)  # (the cursor at the end of a `for ...:` line: its block under it)
@@ -486,6 +544,22 @@ def test_a_line_that_opens_a_block_is_read_the_fast_way(monkeypatch):
     parsed.clear()
     assert at(src, text + "\n    for j in r:|", explicit=True)  # (a header with no block yet: `pass`, as before)
     assert len(parsed) <= 2, len(parsed)
+
+
+def test_a_key_typed_reads_only_its_own_line_and_a_new_context_reads_nothing_again(described, monkeypatch):
+    scanned, read = [], []
+    scan, read_buffer = complete._scan, complete._read_buffer
+    monkeypatch.setattr(complete, "_scan", lambda text, i, *rest: scanned.append(i) or scan(text, i, *rest))
+    monkeypatch.setattr(complete, "_read_buffer", lambda *args: read.append(1) or read_buffer(*args))
+    body = HEAD + '    synth = insthub.device("synth")\n    s = (1,\n         2)\n    t = """\n    """\n    '
+    for typed in ("sy", "syn", "synt"):  # (keys on one line: what the lines above leave open is read once)
+        assert at(complete.python_source(PyContext(devices=described)), body + typed + "|")[1][0] == "synth"
+    assert scanned.count(0) == 1 and len(read) == 1, (scanned, read)  # (a new PyContext each time, as each probe)
+    opened = HEAD + '    synth = insthub.device("synth")\n    s = """\n    synth.fr|'
+    closed = HEAD + '    synth = insthub.device("synth")\n    s = ""#\n    synth.fr|'  # (the line above, as long)
+    src = complete.python_source(PyContext(devices=described))
+    assert at(src, opened) is None and at(src, closed) == ("fr", ["frequency"])  # (read again: it changed)
+    assert at(src, HEAD + "    s = 'a\\\n    synth.fr|") is None  # (a string of one quote, its line continued)
 
 
 def test_the_toml_scanner_takes_half_typed_lines(toml):

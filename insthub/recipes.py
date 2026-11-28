@@ -35,9 +35,12 @@ that hangs or crashes never takes them along, and Stop ends it.
     load(recipe), run(name, **kw)  its function, as the file is now / call it here
     start(recipe, values)          run it in a process of its own: a Run (output, stop(), wait())
     save(name, device, command, args, kwargs)   one call, as a recipe in your folder (save_path())
-    write_source(path, text, stamp)             an editor's text, written back if the file is still the
-    write_span(path, first, last, text, stamp)  one it read (stamp(path)); or only a recipe's lines
-    bindings(source, line)                      the variables that are devices, in an editor's buffer
+    read_text(path), read_span(path, name)      a file's text for an editor (or a recipe's lines), its stamp
+    write_text(path, text, stamp)               written back if the file is still that version, else
+    write_span(path, first, last, text, stamp)  ChangedOnDisk (write_source: as Python, whatever its name);
+    append_source(path, text, stamp)            or only a recipe's lines; or a recipe added at its end
+    edit_blocker(path)                          why an editor cannot write a file back ("" if it can)
+    Names(tree, path)                           the variables that are devices, in a tree (an editor's)
 
 `import insthub` never imports this module.
 """
@@ -54,7 +57,7 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
-from . import registry
+from . import registry, tomlfile
 from .client import Bus
 from .device import _checked_meta
 from .errors import BusError, DeviceNotFound, did_you_mean
@@ -187,11 +190,27 @@ class Recipe:
 
     def source(self) -> str:
         """Its code, as its file is now ("" if the file cannot be read)."""
-        try:  # (lines as Python counts them, as `span` does: not at a form feed, as str.splitlines() would)
-            lines = _decoded(self.file.read_bytes()).split("\n")
+        try:
+            lines = _source_lines(self.file)
         except (OSError, ValueError, SyntaxError, AttributeError):
             return ""
         return "\n".join(lines[self.span[0] - 1:self.span[1]])
+
+
+class FileProblem(str):
+    """What is wrong with a recipes file, as its text says it ("lab.py:12: invalid syntax (so none
+    of its recipes can be used)", "lab.py: cannot be read: ..."), and its parts: the `file`, the
+    `line` (None: of the file as a whole), the `message` (what follows them), and whether it is
+    `unusable`: none of its recipes can be used (it cannot be read, is not Python, or another
+    user may change it)."""
+
+    def __new__(cls, file: str | Path, line: int | None, message: str, unusable: bool = False):
+        self = super().__new__(cls, f"{file}: {message}" if line is None else f"{file}:{line}: {message}")
+        self.file, self.line, self.message, self.unusable = Path(file), line, message, unusable
+        return self
+
+    def __getnewargs__(self):  # (so that a copy, or a pickle, has its parts too)
+        return self.file, self.line, self.message, self.unusable
 
 
 def _decoded(data: bytes) -> str:
@@ -199,6 +218,13 @@ def _decoded(data: bytes) -> str:
     import importlib.util
 
     return importlib.util.decode_source(data)
+
+
+def _source_lines(path: Path) -> list[str]:
+    """A Python file's lines without their ends, as Python reads and counts them (as a Recipe's
+    `span` does): a BOM and a coding line honoured, and a line ends at \\n, \\r\\n or \\r, not at a
+    form feed, as str.splitlines() would."""
+    return _decoded(path.read_bytes()).split("\n")
 
 
 # ---------------------------------------------------------------- reading
@@ -242,7 +268,8 @@ class _File:
     globals: dict = dataclasses.field(default_factory=dict)
 
 
-def read_file(path: str | Path, origin: str = YOURS, python: str | None = None) -> tuple[list[Recipe], list[str]]:
+def read_file(path: str | Path, origin: str = YOURS, python: str | None = None
+              ) -> tuple[list[Recipe], list[FileProblem]]:
     """The recipes of a .py file, read without running it: one per public top-level function, in the
     file's order; and what makes the whole file unusable (it cannot be read, or is not Python).
     What makes one recipe unusable is in its `error`."""
@@ -250,23 +277,24 @@ def read_file(path: str | Path, origin: str = YOURS, python: str | None = None) 
     return [dataclasses.replace(r, origin=origin, python=python) for r in recipes], problems
 
 
-def check_file(path: str | Path) -> tuple[list[str], list[str]]:
+def check_file(path: str | Path) -> tuple[list[FileProblem], list[FileProblem]]:
     """What `insthub check` says of a recipes file: (what makes it or one of its recipes unusable,
     notes on what is probably a mistake or cannot be checked)."""
     path = Path(path).expanduser()
     recipes, problems, notes = _read(path)
-    notes += [f"{path}:{r.line}: recipe {r.name}: it names a device, command or property only when it runs, which "
-              "is not checked before it runs" for r in recipes if r.named_later]
-    return problems + [f"{path}:{r.line}: recipe {r.name}: {r.error}" for r in recipes if r.error], notes
+    notes += [FileProblem(path, r.line, f"recipe {r.name}: it names a device, command or property only when "
+                          "it runs, which is not checked before it runs") for r in recipes if r.named_later]
+    problems += [FileProblem(path, r.line, f"recipe {r.name}: {r.error}") for r in recipes if r.error]
+    return problems, notes
 
 
-def _read(path: Path) -> tuple[list[Recipe], list[str], list[str]]:
+def _read(path: Path) -> tuple[list[Recipe], list[FileProblem], list[FileProblem]]:
     """(its recipes, with what they use; what makes the file unusable; notes).  What each file says
     alone is cached while it does not change; what a recipe uses across the files beside it is
     put together each time, so that a change there, or a file that appears, is seen at once."""
     file = _file(path)
     if file is None:
-        return [], [f"{path}: no such file"], []
+        return [], [FileProblem(path, None, "no such file", unusable=True)], []
     recipes = []
     for r in file.recipes:
         devices, at_import, uses, later = _used(path, r.name)
@@ -339,39 +367,63 @@ def _parse(path: Path) -> _File:
     try:
         source = _decoded(path.read_bytes())
         tree = ast.parse(source, str(path))
-    except SyntaxError as e:
-        return _File([], [f"{path}:{e.lineno}: {e.msg} (so none of its recipes can be used)"], [])
+    except SyntaxError as e:  # (no line: a null byte, or a coding Python does not know)
+        said = f"{e.msg} (so none of its recipes can be used)"
+        return _File([], [FileProblem(path, e.lineno, said, unusable=True)], [])
     except (OSError, ValueError, LookupError, MemoryError, RecursionError) as e:  # (LookupError: a coding unknown)
-        return _File([], [f"{path}: cannot be read: {e}"], [])
+        return _File([], [FileProblem(path, None, f"cannot be read: {e}", unusable=True)], [])
     try:
         module = _Module(tree, path)
     except Exception as e:  # noqa: BLE001 - code insthub cannot follow: then it cannot check any of its recipes
-        return _File([], [f"{path}: insthub cannot read it ({type(e).__name__}: {e})"], [])
+        said = f"insthub cannot read it ({type(e).__name__}: {e})"
+        return _File([], [FileProblem(path, None, said, unusable=True)], [])
     notes = []
     if _hides_module(path):
-        notes.append(f"{path}: while a recipe of its folder runs, `import {path.stem}` finds this file instead of the "
-                     f"module {path.stem}: rename the file")
+        notes.append(FileProblem(path, None, f"while a recipe of its folder runs, `import {path.stem}` finds "
+                                 f"this file instead of the module {path.stem}: rename the file"))
     seen = {}
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             if node.name in seen:
-                notes.append(f"{path}:{seen[node.name]}: {node.name} is defined again at line {node.lineno}, "
-                             "which replaces it")
+                notes.append(FileProblem(path, seen[node.name], f"{node.name} is defined again at line "
+                                         f"{node.lineno}, which replaces it"))
             seen[node.name] = node.lineno
     public = [n for n in module.functions.values() if not n.name.startswith("_")]
     if not public:
-        notes.append(f"{path}: it has no public function, so no recipe (a name that starts with _ is private)")
-    recipes = []
+        notes.append(FileProblem(path, None, "it has no public function, so no recipe (a name that starts "
+                                 "with _ is private)"))
+    recipes, lines = [], _lines(source)
     for node in public:
         try:
-            recipe, said = _recipe(node, path, source)
+            recipe, said = _recipe(node, path, lines)
         except Exception as e:  # noqa: BLE001 - what insthub cannot read makes this recipe unusable, not the others
             recipe = Recipe(node.name, path.stem, path, node.lineno, (node.lineno, node.end_lineno), node.name,
                             error=f"insthub cannot read it ({type(e).__name__}: {e})")
             said = []
         recipes.append(recipe)
-        notes += [f"{path}:{node.lineno}: recipe {node.name}: {note}" for note in said]
+        notes += [FileProblem(path, node.lineno, f"recipe {node.name}: {note}") for note in said]
     return _File(recipes, [], notes, module.facts, module.top, module.globals)
+
+
+def _lines(source: str) -> list[str]:
+    """The lines of a source, each with its end, as ast.get_source_segment() splits it (as Python
+    does: at \\r\\n, \\r or \\n, not at a form feed)."""
+    return re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+\Z", source)
+
+
+def _segment(lines: list[str], node) -> str | None:
+    """ast.get_source_segment(source, node), from the source's _lines(), which it would split again
+    for each node: the text of a node as the file writes it (its columns count UTF-8 bytes)."""
+    try:
+        if node.end_lineno is None or node.end_col_offset is None:
+            return None
+        first, end, col, end_col = node.lineno - 1, node.end_lineno - 1, node.col_offset, node.end_col_offset
+    except AttributeError:
+        return None
+    if first == end:
+        return lines[first].encode()[col:end_col].decode()
+    return "".join([lines[first].encode()[col:].decode(), *lines[first + 1:end],
+                    lines[end].encode()[:end_col].decode()])
 
 
 def _hides_module(path: Path) -> bool:
@@ -395,7 +447,8 @@ def _hides_module(path: Path) -> bool:
         return True
 
 
-def _recipe(node, path: Path, source: str) -> tuple[Recipe, list[str]]:
+def _recipe(node, path: Path, lines: list[str]) -> tuple[Recipe, list[str]]:
+    """A function's recipe, and notes on it; `lines`: its file's (_lines())."""
     problems, notes = [], []
     first = min([d.lineno for d in node.decorator_list] + [node.lineno])
     doc = ast.get_docstring(node) or ""
@@ -416,7 +469,7 @@ def _recipe(node, path: Path, source: str) -> tuple[Recipe, list[str]]:
     plain = [*args.posonlyargs, *args.args]  # (the defaults are of both: f(a=1, /, b=2))
     defaults = [None] * (len(plain) - len(args.defaults)) + list(args.defaults)
     for arg, default in [*zip(plain, defaults, strict=True), *zip(args.kwonlyargs, args.kw_defaults, strict=True)]:
-        param, problem = _param(arg, default, decorated.get("params", {}).get(arg.arg), source)
+        param, problem = _param(arg, default, decorated.get("params", {}).get(arg.arg), lines)
         params[arg.arg] = param
         if problem:
             problems.append(problem)
@@ -461,9 +514,9 @@ def _decorator(node) -> tuple[dict, str | None]:
     return {}, None
 
 
-def _param(arg, default, said: dict | None, source: str) -> tuple[Param, str | None]:
+def _param(arg, default, said: dict | None, lines: list[str]) -> tuple[Param, str | None]:
     def written(node) -> str:  # as the file writes it: 1e3, not 1000.0
-        return ast.get_source_segment(source, node) or ast.unparse(node)
+        return _segment(lines, node) or ast.unparse(node)
 
     annotation = written(arg.annotation) if arg.annotation is not None else ""
     if default is None:
@@ -537,7 +590,7 @@ class _Module:
                         self._later.add(target)
                     elif found is not None:
                         self.globals[target] = found
-        if scan:  # (an editor's buffer needs only the names: bindings())
+        if scan:  # (an editor's buffer needs only the names: Names)
             self.top = self._scan(top)
             self.facts = {name: self._scan([node], node) for name, node in self.functions.items()}
 
@@ -556,11 +609,8 @@ class _Module:
     def device_name(self, node):
         """For insthub.device("name") (or device(...) imported from insthub): the name, or _LATER
         if it is not written out; None for anything else."""
-        if not isinstance(node, ast.Call):
-            return None
-        f = node.func
-        if not ((isinstance(f, ast.Attribute) and f.attr == "device" and isinstance(f.value, ast.Name)
-                 and f.value.id in self.insthub) or (isinstance(f, ast.Name) and f.id in self.device_funcs)):
+        if not isinstance(node, ast.Call) or not is_device_function(node.func, self.insthub,
+                                                                       self.device_funcs):
             return None
         arg = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "name"), None)
         return arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else _LATER
@@ -684,6 +734,14 @@ class _Module:
                 facts.later = True
 
 
+def is_device_function(node, insthub, device_funcs) -> bool:
+    """Whether `node` (what a call calls) is insthub's device(): `X.device` for a name X of
+    `insthub` (the names insthub is imported as), or a name of `device_funcs` (the names device
+    is imported from insthub as)."""
+    return (isinstance(node, ast.Attribute) and node.attr == "device" and isinstance(node.value, ast.Name)
+            and node.value.id in insthub) or (isinstance(node, ast.Name) and node.id in device_funcs)
+
+
 def _statements(tree: ast.AST):
     """The statements of a tree, those in blocks too (an import is one, so every import is among
     them), in ast.walk()'s order, without the expressions, which are most of the nodes."""
@@ -755,15 +813,34 @@ def folder() -> Path:
 def your_files() -> list[Path]:
     """The files of your folder that hold recipes, by name."""
     try:
-        return sorted(p for p in folder().glob("*.py") if not p.name.startswith(("_", ".")) and p.is_file())
+        return sorted(p for p in folder().glob("*.py") if _holds_recipes(p))
     except OSError:
         return []
+
+
+def _holds_recipes(path: Path) -> bool:
+    """Whether a file of your folder holds recipes: a .py file (as glob("*.py") finds them) whose
+    name does not start with _ or a dot."""
+    return path.match("*.py") and not path.name.startswith(("_", ".")) and path.is_file()
+
+
+def origin_of(path: str | Path) -> tuple[str, str | None] | None:
+    """(origin, python) of a file of your folder that holds recipes (your_files()), as available()
+    reads it: (YOURS, the Python of your folder's virtualenv, or None); None for any other file
+    (an extension's file is known by what available() listed of it)."""
+    from . import extensions
+
+    path = Path(path).expanduser()
+    if path.parent != folder() or not _holds_recipes(path):
+        return None
+    return YOURS, extensions.venv_python(folder())
 
 
 def available(discovered: list | None = None) -> tuple[list[Recipe], list[str]]:
     """Every recipe this computer knows of: yours first, then those of each usable extension
     (extensions.discover(), or `discovered`), each with its error if it cannot be used; and what
-    keeps recipes from being listed: files that cannot be read, extensions that cannot be used."""
+    keeps recipes from being listed: files that cannot be used (a FileProblem each), your folder
+    if another user may change it, extensions that cannot be used."""
     from . import extensions
 
     found, problems = [], []
@@ -776,7 +853,7 @@ def available(discovered: list | None = None) -> tuple[list[Recipe], list[str]]:
         problems.append(f"{yours}: insthub runs none of your recipes, since {who}")
     for path in [] if who else your_files():
         if who := extensions._others(path):
-            problems.append(f"{path}: insthub runs none of its recipes, since {who}")
+            problems.append(FileProblem(path, None, f"insthub runs none of its recipes, since {who}", True))
             continue
         recipes, said = read_file(path, YOURS, python)
         found += recipes
@@ -1181,7 +1258,6 @@ def save(name: str, device: str, command: str, args=(), kwargs: dict | None = No
     Returns the file.  Raises ValueError for a name that cannot be a function's or a parameter's,
     a bad device name, a value Python cannot write out, and a file that is not valid Python."""
     import codecs
-    import shutil
 
     if not name.isidentifier() or keyword.iskeyword(name) or name.startswith("_"):
         raise ValueError(f"{name!r} cannot be a recipe's name: it is a Python function's name, as comb or comb_stop "
@@ -1237,86 +1313,233 @@ def save(name: str, device: str, command: str, args=(), kwargs: dict | None = No
         text = "".join(lines)
     else:
         text = f"{_NEW_FILE}\n\n{function}"
-    real.parent.mkdir(parents=True, exist_ok=True)
-    temporary = real.with_name(f".{real.name}.tmp")
-    temporary.write_bytes(bom + text.encode("utf-8"))
-    if real.exists():
-        shutil.copymode(real, temporary)
-    os.replace(temporary, real)
+    tomlfile.replace_bytes(real, bom + text.encode("utf-8"))  # (its folder made, its mode kept)
     _cache.pop(path, None)
     _cache.pop(real, None)
     return path
 
 
 # ---------------------------------------------------------------- editing a file (the window's editors)
+class ChangedOnDisk(ValueError):
+    """A file an editor writes back is not the version it read, and nothing was written: "lab.py
+    changed on disk (since it was read): nothing was written"."""
+
+
 def stamp(path: str | Path) -> tuple[int, int] | None:
     """What tells one version of a file from the next: its (st_mtime_ns, st_size); None if there
-    is no such file.  An editor takes it before it reads the file, and gives it to write_source()."""
+    is no such file.  An editor takes it before it reads the file (read_text() and read_span()
+    do), and gives it to write_text(), write_source() or write_span()."""
     return _stamp(Path(path).expanduser())
 
 
+def read_text(path: str | Path) -> tuple[tuple[int, int] | None, str]:
+    """(the file's stamp, taken first; its text), for an editor: a .py file as Python reads it (its
+    coding line and BOM honoured, its line ends \\n), any other as UTF-8 with its own line ends
+    (as tomlfile.read()).  Raises OSError, or ValueError or SyntaxError for a file that cannot be
+    read as text."""
+    path = Path(path).expanduser()
+    taken = _stamp(path)
+    data = path.read_bytes()
+    return taken, _decoded(data) if path.suffix == ".py" else data.decode("utf-8")
+
+
+class Span(NamedTuple):
+    """Lines of a recipes file, as read_span() read them: the file's stamp (taken first), the
+    recipe they hold, and the file's text before them, theirs, and after them (all of the file:
+    before + text + after, its lines as Python counts them, each ended by \\n)."""
+
+    stamp: tuple[int, int]
+    recipe: Recipe | None
+    before: str
+    text: str
+    after: str
+
+
+def read_span(path: str | Path, name: str, span: tuple[int, int] | None = None, origin: str = YOURS,
+              python: str | None = None) -> Span | None:
+    """The lines of the recipe `name` as its file is now, and the recipe as read with them (by
+    read_file(path, origin, python)); or (`span`: first and last line) those lines, and of the
+    recipes whose `def` is in them the one called `name`, else the first (None if there is
+    none).  None if the file cannot be read as Python, changed while it was read, or (without
+    `span`) has no recipe `name`.  Its stamp is for write_span(), which replaces those lines only
+    if the file is still that version."""
+    path = Path(path).expanduser()
+    taken = _stamp(path)
+    try:
+        found, _ = read_file(path, origin, python)
+        lines = _source_lines(path)
+    except (OSError, ValueError, SyntaxError):
+        return None
+    if taken is None or _stamp(path) != taken:
+        return None
+    if span is None:
+        recipe = next((r for r in found if r.name == name), None)
+        if recipe is None:
+            return None
+        span = recipe.span
+    else:
+        held = [r for r in found if span[0] <= r.line <= span[1]]
+        recipe = next((r for r in held if r.name == name), held[0] if held else None)
+    first, last = span
+    before, after = lines[:first - 1], lines[last:]
+    return Span(taken, recipe, "".join(line + "\n" for line in before), "\n".join(lines[first - 1:last]),
+                "".join("\n" + line for line in after))
+
+
+def write_text(path: str | Path, text: str, stamp: tuple[int, int] | None) -> tuple[int, int]:
+    """Write an editor's `text` to a file, in one step, if the file is still the version that was
+    read (`stamp`, from stamp() before it was read; None: the file must not exist yet); else
+    ChangedOnDisk, and nothing is written.  A .py file is written as write_source() writes it,
+    any other as UTF-8 with the line ends `text` has (CodeEdit.text_for_save: those it had).  As
+    tomlfile.write() does, it keeps the file's permissions and group, a link stays one (its
+    target is written), and a link another user made is not followed, nor a file written that is
+    read-only for this user (PermissionError).  Returns the file's new stamp."""
+    path, stamp, real, old = _version(path, stamp)
+    return _write(path, real, stamp, old, encode_text(path, text, old))
+
+
 def write_source(path: str | Path, text: str, stamp: tuple[int, int] | None) -> tuple[int, int]:
-    """Write an editor's `text` to a recipes file, in one step, if the file is still the version
-    that was read (`stamp`, from stamp() before it was read; None: the file must not exist yet);
-    else ValueError "lab.py changed on disk", and nothing is written.  The file is written as
-    Python reads it: in the encoding its coding line says (UTF-8 if none), with the UTF-8 BOM it
-    had, and with \\r\\n line ends if it had them.  As tomlfile.write() does, it keeps its
-    permissions and group, a link stays one (its target is written), and a link another user
-    made is not followed, nor a file written that is read-only for this user (PermissionError).
-    Returns the file's new stamp."""
-    return _write(path, text, stamp, own_ends=False)
+    """write_text() of a recipes file, written as Python reads it whatever its name: in the
+    encoding its coding line says (UTF-8 if none), with the UTF-8 BOM it had, and with the line
+    ends _line_ends() gives it.  Returns the file's new stamp."""
+    path, stamp, real, old = _version(path, stamp)
+    return _write(path, real, stamp, old, _encoded(_line_ends(text, old), old, path.name))
 
 
-def _write(path: str | Path, text: str, stamp, own_ends: bool) -> tuple[int, int]:
-    """write_source(); `own_ends`: `text` has the line ends the file is to have, each its own (as
-    write_span keeps them), and they are not made those of the file's first line."""
-    import errno
+def encode_text(path: str | Path, text: str, old: bytes | None = None) -> bytes:
+    """`text` as write_text() writes it to `path`, over a file that was `old` (None: a new file):
+    a .py file as write_source() writes it (_encoded(), with the line ends _line_ends() gives
+    it), any other as UTF-8 with the line ends `text` has.  ValueError if it cannot be written
+    so."""
+    if Path(path).suffix != ".py":
+        return text.encode("utf-8")
+    return _encoded(_line_ends(text, old), old, Path(path).name)
 
-    from . import tomlfile
 
+def _line_ends(text: str, old: bytes | None) -> str:
+    """An editor's `text` with the line ends of the Python file it replaces, `old`: all \\r\\n if
+    the old file's first line ends so, else as they are in `text` (a new file's, `old` None,
+    too).  (Of a file that mixes them, write_span() keeps each line's own.)"""
+    end = -1 if old is None else old.find(b"\n")
+    if end > 0 and old[end - 1:end] == b"\r":  # its line ends were \r\n (an editor's text has \n)
+        return text.replace("\r\n", "\n").replace("\n", "\r\n")
+    return text
+
+
+def write_span(path: str | Path, first: int, last: int, text: str, stamp: tuple[int, int] | None
+               ) -> tuple[int, int]:
+    """Replace lines `first` to `last` (1-based, as a Recipe's span) of a recipes file by `text`,
+    the rest of the file as it is, byte for byte, as write_source() writes and with its rule for
+    `stamp`: take the stamp before reading the lines that are edited (read_span() does).
+    `text`: the new lines, ended by \\n, \\r\\n or \\r (a line end at its end ends the last of
+    them; "" leaves the lines out; first = last + 1 puts them before line `first`).  Each line of
+    the file keeps its own line end (\\n, \\r\\n, or \\r: a file may mix them); the new lines take
+    that of the first line they replace (or of the line before them).  Returns the file's new
+    stamp."""
+    path, stamp, real, old = _version(path, stamp)
+    lines, ends = _lines_and_ends(path, real, old)
+    new = _spliced(lines, ends, first, last, text, path.name)
+    return _write(path, real, stamp, old, _encoded(new, old, path.name))
+
+
+def append_source(path: str | Path, text: str, stamp: tuple[int, int] | None) -> tuple[int, tuple[int, int]]:
+    """Add a recipe's code, `text`, at the end of a recipes file: in place of the blank lines at
+    its end, two blank lines (none in a file with no other line), then the code, its last line
+    ended; the rest of the file as it is, as write_span() writes it and with its rule for
+    `stamp`.  Returns (the line the code starts at, the file's new stamp)."""
+    path, stamp, real, old = _version(path, stamp)
+    lines, ends = _lines_and_ends(path, real, old)
+    kept = len(lines)
+    while kept and not lines[kept - 1].strip():
+        kept -= 1
+    gap = "\n\n" if kept else ""
+    new = _spliced(lines, ends, kept + 1, len(lines), gap + text.removesuffix("\n") + "\n\n", path.name)
+    return kept + 1 + len(gap), _write(path, real, stamp, old, _encoded(new, old, path.name))
+
+
+def edit_blocker(path: str | Path, others: bool = True) -> str:
+    """Why an editor cannot write a file back ("" if it can): what write_text() writes is the file
+    it names (links followed, but not one another user made), which must be this user's to write,
+    in a folder this user may write; and (`others`, for a recipes file) neither it nor its folder
+    may be changed by another user, as insthub runs no recipe another user may change
+    (extensions._others, as available() asks)."""
+    from . import extensions
+
+    path = Path(path).expanduser()
+    try:
+        real = tomlfile._target(path)
+    except OSError as e:
+        return e.strerror or str(e)
+    for place in (real, real.parent) if others else ():
+        who = extensions._others(place)
+        if who:
+            return who
+    if not os.access(real, os.W_OK):
+        return f"{path.name} is read-only for you"
+    if not os.access(real.parent, os.W_OK):
+        return f"its folder, {real.parent}, is read-only for you"
+    return ""
+
+
+def _version(path: str | Path, stamp) -> tuple[Path, tuple | None, Path, bytes | None]:
+    """(the path, `stamp` as a tuple, the file it names (tomlfile._target: links followed, but not
+    one another user made), its bytes (None: there is no file)), if the file is the version
+    `stamp` says (None: no file), else ChangedOnDisk."""
     path = Path(path).expanduser()
     stamp = None if stamp is None else tuple(stamp)
     real = tomlfile._target(path)
     _unchanged(path, real, stamp)
     old = None if stamp is None else real.read_bytes()
     _unchanged(path, real, stamp)  # (what was read is that version)
-    data = _encoded(text, old, path.name, own_ends)  # (before anything is written)
+    return path, stamp, real, old
+
+
+def _write(path: Path, real: Path, stamp, old: bytes | None, data: bytes) -> tuple[int, int]:
+    """Write `data` over the file `real` that was `old` (_version()'s), in one step
+    (tomlfile.replace_bytes), if it is still the version `stamp` says just before that step (else
+    ChangedOnDisk); never over a file that is read-only for this user.  Returns its new stamp."""
+    import errno
+
     if old is not None and not os.access(real, os.W_OK):
         raise PermissionError(errno.EACCES, "the file is read-only", str(real))
-    _replace(real, data, lambda: _unchanged(path, real, stamp))
+    tomlfile.replace_bytes(real, data, lambda: _unchanged(path, real, stamp))
     for key in [k for k in _cache if k in (path, real) or _same_file(k, real)]:
         _cache.pop(key, None)  # (read again, also if its stamp came out the same)
     return _stamp(real)
 
 
-def write_span(path: str | Path, first: int, last: int, text: str, stamp: tuple[int, int] | None
-               ) -> tuple[int, int]:
-    """Replace lines `first` to `last` (1-based, as a Recipe's span) of a recipes file by `text`,
-    the rest of the file as it is, byte for byte, through write_source() and its rule for
-    `stamp`: take the stamp before reading the lines that are edited.  `text`: the new lines (a
-    newline at its end ends the last of them; "" leaves the lines out; first = last + 1 puts them
-    before line `first`).  Each line keeps its own line end (\\n, \\r\\n, or \\r: a file may mix
-    them); the new lines take that of the first line they replace (or of the line before them).
-    Returns the file's new stamp."""
+def _unchanged(path: Path, real: Path, stamp) -> None:
+    """Raise ChangedOnDisk if the file is not the version `stamp` says (None: no file)."""
+    now = _stamp(real)
+    if now == stamp:
+        return
+    why = ("a file of that name was made meanwhile" if stamp is None else
+           "it is not there any more" if now is None else "since it was read")
+    raise ChangedOnDisk(f"{path.name} changed on disk ({why}): nothing was written")
+
+
+def _lines_and_ends(path: Path, real: Path, old: bytes | None) -> tuple[list[str], list[str]]:
+    """The lines of a Python file that is `old` (_version()'s), as Python counts them, and the end
+    of each, as it is ("" for the last line)."""
+    import errno
     import io
     import tokenize
 
-    from . import tomlfile
-
-    path = Path(path).expanduser()
-    stamp = None if stamp is None else tuple(stamp)
-    real = tomlfile._target(path)
-    _unchanged(path, real, stamp)
-    data = real.read_bytes()
-    _unchanged(path, real, stamp)
+    if old is None:  # (no stamp: there is no file, so no line of it)
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(real))
     try:  # (as Python reads it, but its line ends as they are: Python counts each of them, and so the spans)
-        parts = re.split(r"(\r\n|\r|\n)", data.decode(tokenize.detect_encoding(io.BytesIO(data).readline)[0]))
+        parts = re.split(r"(\r\n|\r|\n)", old.decode(tokenize.detect_encoding(io.BytesIO(old).readline)[0]))
     except (SyntaxError, ValueError, LookupError) as e:
         raise ValueError(f"{path.name} cannot be read as Python: {e}") from None
-    lines, ends = parts[0::2], [*parts[1::2], ""]  # (each line and its end: the last line has none)
+    return parts[0::2], [*parts[1::2], ""]
+
+
+def _spliced(lines: list[str], ends: list[str], first: int, last: int, text: str, name: str) -> str:
+    """The text of the file of these lines and ends (_lines_and_ends()) with lines `first` to
+    `last` replaced by `text`, as write_span() says."""
     n = len(lines)
     if not (isinstance(first, int) and isinstance(last, int) and 1 <= first <= last + 1 <= n + 1):
-        raise ValueError(f"{path.name} has no lines {first} to {last} (it has {n})")
+        raise ValueError(f"{name} has no lines {first} to {last} (it has {n})")
     # the end of the new lines: that of the first line they replace, else of the line before them
     end = next((e for e in (*ends[first - 1:first], *ends[max(0, first - 2):first - 1], *ends) if e), "\n")
     new = [[line, end] for line in text.replace("\r\n", "\n").replace("\r", "\n").removesuffix("\n").split("\n")] \
@@ -1330,31 +1553,19 @@ def write_span(path: str | Path, first: int, last: int, text: str, stamp: tuple[
     pairs = before + new + after
     if pairs:
         pairs[-1][1] = ""  # (the file ends as it did, or as `text` does: a last line of "" ends with a newline)
-    return _write(path, "".join(line + e for line, e in pairs), stamp, own_ends=True)
+    return "".join(line + e for line, e in pairs)
 
 
-def _unchanged(path: Path, real: Path, stamp) -> None:
-    """Raise ValueError if the file is not the version `stamp` says (None: no file)."""
-    now = _stamp(real)
-    if now == stamp:
-        return
-    why = ("a file of that name was made meanwhile" if stamp is None else
-           "it is not there any more" if now is None else "since it was read")
-    raise ValueError(f"{path.name} changed on disk ({why}): nothing was written")
-
-
-def _encoded(text: str, old: bytes | None, name: str, own_ends: bool = False) -> bytes:
-    """An editor's text as the bytes of a Python file that was `old` (None: a new file); its line
-    ends those of the old file's first line, unless `own_ends` (then as they are in `text`)."""
+def _encoded(text: str, old: bytes | None, name: str) -> bytes:
+    """`text` as the bytes of a Python file that was `old` (None: a new file): in the encoding its
+    coding line says (UTF-8 if none), with a UTF-8 BOM if the old file had one or `text` starts
+    with one; its line ends as they are in `text`."""
     import codecs
     import io
     import tokenize
 
     bom = text.startswith("﻿") or (old is not None and old.startswith(codecs.BOM_UTF8))
     text = text.removeprefix("﻿")
-    end = -1 if old is None or own_ends else old.find(b"\n")
-    if end > 0 and old[end - 1:end] == b"\r":  # its line ends were \r\n (an editor's text has \n)
-        text = text.replace("\r\n", "\n").replace("\n", "\r\n")
     head = "\n".join(text.split("\n", 2)[:2]).encode("utf-8", "replace") + b"\n"  # (a coding line is in these)
     for mark in ([codecs.BOM_UTF8, b""] if bom else [b""]):  # (a BOM with a coding line that is not UTF-8: none)
         try:
@@ -1370,201 +1581,54 @@ def _encoded(text: str, old: bytes | None, name: str, own_ends: bool = False) ->
         raise ValueError(f"{name} cannot be written in {encoding}, as its coding line says: {e}") from None
 
 
-def _replace(real: Path, data: bytes, check) -> None:
-    """Write `data` to the file `real` (a physical path, tomlfile._target's) as tomlfile.write()
-    writes text: through a new file next to it, moved over it in one step; `check()` is called
-    just before that step (it raises to write nothing)."""
-    import errno
-    import stat
-    import tempfile
+# ---------------------------------------------------------------- the names of a tree (an editor's buffer)
+class Names:
+    """A tree of a recipes file (an editor's buffer, say: complete.py makes one of a buffer that is
+    half typed) read as check() reads a file, for what its names are: `insthub`, the names
+    insthub is imported as, and `device_funcs`, those insthub's device() is imported as; and in
+    each function, or at the top level, which variables are a device.  `path`: the file it is,
+    so that a device a recipes file beside it names is found too.  Raises what _parse() takes for
+    code insthub cannot follow."""
 
-    from . import tomlfile
-
-    old = real.stat() if real.exists() else None
-    real.parent.mkdir(parents=True, exist_ok=True)
-    try:  # a new file of its own (never one somebody put there under the name, nor a link), private at first
-        fd, name = tempfile.mkstemp(dir=real.parent, prefix=f".{real.name}.", suffix=".tmp")
-    except OSError as e:
-        if e.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
-            raise
-        why = "it is on a read-only file system" if e.errno == errno.EROFS else \
-            "its folder is read-only for you (the file is replaced in one step, through a new file next to it)"
-        raise PermissionError(e.errno, why, str(real)) from None
-    tmp = Path(name)
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-            mode = stat.S_IMODE(old.st_mode) if old is not None else 0o666 & ~tomlfile._umask()
-            if hasattr(os, "fchmod"):
-                os.fchmod(f.fileno(), mode)
-            else:  # (Windows)
-                os.chmod(tmp, mode)
-            if old is not None and hasattr(os, "fchown"):
-                try:  # a file shared through its group stays shared (the owner: only root can keep it)
-                    os.fchown(f.fileno(), old.st_uid if os.geteuid() == 0 else -1, old.st_gid)
-                except OSError:
-                    pass
-            f.flush()
-            os.fsync(f.fileno())  # (someone's code: on disk before it replaces the old)
-        check()
-        os.replace(tmp, real)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-
-
-def bindings(source: str, line: int, path: str | Path | None = None) -> dict[str, str]:
-    """The variables that are a device where line `line` (1-based) of `source` is, as check()
-    reads them: name -> the device's name, for the function that holds the line (its own, and
-    the top level's it does not shadow), or the top level.  `source` is an editor's, so it may be
-    half typed: if it is not Python, it is read again with that line cut, then without it, then
-    without every top-level statement that is not Python; {} if nothing can be read.  `path`:
-    the file it is, so that a device a recipes file beside it names is found too."""
-    view = _View.of(source, line, path)
-    return {} if view is None else view.bindings(line)
-
-
-class _View:
-    """An editor's buffer of a recipes file, read as check() reads a file: its tree, and what
-    _Module says of its names (`module`).  `path`: the file, for devices that files beside it name."""
-
-    def __init__(self, tree: ast.Module, path: Path | None, lines: list[str] = ()):
-        self.tree, self.path, self.lines = tree, path, lines
-        self.module = _Module(tree, path or Path("<buffer>"), scan=False)
+    def __init__(self, tree: ast.Module, path: str | Path | None = None):
+        self.tree = tree
+        self.path = None if path is None else Path(path).expanduser()
+        self._module = _Module(tree, self.path or Path("<buffer>"), scan=False)
+        self.insthub, self.device_funcs = self._module.insthub, self._module.device_funcs
         self._scopes: dict = {}
 
-    @classmethod
-    def of(cls, source: str, line: int, path: str | Path | None = None) -> _View | None:
-        """The buffer `source`, read as bindings() says (None: nothing can be read)."""
-        tree = _repaired(source, line)
-        if tree is None:
-            return None
-        try:
-            return cls(tree, None if path is None else Path(path).expanduser(), source.split("\n"))
-        except Exception:  # noqa: BLE001 - code insthub cannot follow (as _parse): nothing to say of it
-            return None
+    def statements(self):
+        """The statements of the tree, those in blocks too, in ast.walk()'s order."""
+        return _statements(self.tree)
 
-    def function(self, line: int):
-        """The function that holds line `line`: a top-level one, or a method of a top-level class.
-        An indented line after its end and before the next statement is its too (being typed, or
-        cut by _repaired)."""
-        text = self.lines[line - 1] if 0 < line <= len(self.lines) else ""
-        indented = not text.strip() or text[:1].isspace()
-        node = _holder(self.tree.body, line, indented)
-        if isinstance(node, ast.ClassDef):
-            node = _holder(node.body, line, indented)
-        return node if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
-
-    def scope(self, line: int):
-        """bound(var) where line `line` is (see _Module._binder), and the nodes of its function."""
-        fn = self.function(line)
-        if id(fn) not in self._scopes:
-            nodes = list(ast.walk(fn)) if fn is not None else []
-            self._scopes[id(fn)] = self.module._binder(fn, nodes)[0], nodes
-        return self._scopes[id(fn)]
-
-    def bindings(self, line: int) -> dict[str, str]:
-        bound, nodes = self.scope(line)
-        names = {n.id for n in nodes if isinstance(n, ast.Name)} | set(self.module.globals) | \
-            set(self.module.imported)
+    def bindings(self, fn=None) -> dict[str, str]:
+        """The variables that are a device in the function `fn` (a def of the tree; None: the top
+        level): its own, and the top level's it does not shadow; name -> the device's name."""
+        bound, nodes = self._scope(fn)
+        names = {n.id for n in nodes if isinstance(n, ast.Name)} | set(self._module.globals) | \
+            set(self._module.imported)
         found = {name: self._named(bound(name)) for name in sorted(names)}
         return {name: device for name, device in found.items() if device is not None}
 
-    def device_of(self, node, line: int) -> str | None:
-        """The device an expression at line `line` is (insthub.device("synth"), a name bound to one,
-        dev.with_timeout(1)), or None."""
+    def device_of(self, node, fn=None) -> str | None:
+        """The device an expression in the function `fn` (None: at the top level) is
+        (insthub.device("synth"), a name bound to one, dev.with_timeout(1)), or None."""
         try:
-            return self._named(self.module._device_of(node, self.scope(line)[0]))
+            return self._named(self._module._device_of(node, self._scope(fn)[0]))
         except RecursionError:
             return None
+
+    def _scope(self, fn):
+        """bound(var) in the function `fn` (see _Module._binder), and the nodes of the function."""
+        if id(fn) not in self._scopes:
+            nodes = list(ast.walk(fn)) if fn is not None else []
+            self._scopes[id(fn)] = self._module._binder(fn, nodes)[0], nodes
+        return self._scopes[id(fn)]
 
     def _named(self, device) -> str | None:
         if isinstance(device, _Ref):  # (a buffer that is no file has no files beside it)
             return _resolved(device) if self.path is not None else None
         return device if isinstance(device, str) else None
-
-
-def _holder(body: list, line: int, indented: bool):
-    """The statement of `body` that holds line `line`: the last that starts at or before it, if
-    the line is in it, or (`indented`) after it and before the next statement."""
-    found = None
-    starts = [min([d.lineno for d in getattr(node, "decorator_list", ())] + [node.lineno]) for node in body]
-    for node, start, after in zip(body, starts, [*starts[1:], float("inf")][:len(body)], strict=True):
-        if start > line:
-            break
-        found = node if line <= node.end_lineno or (indented and line < after) else None
-    return found
-
-
-def _repaired(source: str, line: int) -> ast.Module | None:
-    """The tree of `source`; else of it made into Python as an editor's half-typed buffer may need:
-    line `line` cut (its statement made `pass`, so that its block stays one), and from the line
-    above where a bracket it leaves open was opened; else without that line; else without every
-    top-level statement that is still not Python.  Lines keep their numbers.  None: none parses."""
-    tree, error = _parsed(source)
-    lines = source.split("\n")
-    if tree is not None or not 1 <= line <= len(lines):
-        return tree
-
-    def cut(first: int) -> list[str]:  # lines first..line as one `pass`
-        text = lines[first - 1]
-        return [*lines[:first - 1], text[:len(text) - len(text.lstrip())] + "pass", *[""] * (line - first),
-                *lines[line:]]
-
-    last = cut(line)
-    tree, error = _parsed("\n".join(last))
-    at = error.lineno if tree is None and error is not None and error.lineno else line
-    if at < line and not any(map(_starts_statement, lines[at:line])):  # a call over several lines, say
-        above = cut(at)
-        tree, _ = _parsed("\n".join(above))
-        last = last if tree is None else above
-    if tree is None:
-        tree, _ = _parsed("\n".join([*lines[:line - 1], "", *lines[line:]]))
-    if tree is None:
-        tree, _ = _parsed("\n".join(_python_only(last)))
-    return tree
-
-
-def _parsed(source: str) -> tuple[ast.Module | None, SyntaxError | None]:
-    """(its tree, or why it is not Python: None if that is not a SyntaxError)."""
-    import warnings
-
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")  # (a SyntaxWarning, as for "\d", is for when it runs)
-            return ast.parse(source), None
-    except SyntaxError as e:
-        return None, e
-    except (ValueError, MemoryError, RecursionError):
-        return None, None
-
-
-def _python_only(lines: list[str]) -> list[str]:
-    """The lines of a module, each top-level statement that is not Python alone made blank from
-    the line where it stops being Python (its lines above stay, as far as they parse)."""
-    starts = [i for i, text in enumerate(lines) if _starts_statement(text)]
-    starts = [i for n, i in enumerate(starts) if n == 0 or not lines[starts[n - 1]].startswith("@")]  # (with its def)
-    out = list(lines)
-    for begin, end in zip([0, *starts], [*starts, len(lines)], strict=True):
-        tree, error = _parsed("\n".join(lines[begin:end]))
-        if tree is not None:
-            continue
-        out[begin:end] = [""] * (end - begin)
-        at = error.lineno if error is not None and error.lineno else 0  # (in the statement)
-        if 1 < at <= end - begin:
-            text = lines[begin + at - 1]
-            above = lines[begin:begin + at - 1]
-            for head in ([*above, text[:len(text) - len(text.lstrip())] + "pass"], [*above, ""]):
-                if _parsed("\n".join(head))[0] is not None:
-                    out[begin:begin + at] = head
-                    break
-    return out
-
-
-def _starts_statement(text: str) -> bool:
-    """Whether a line starts a top-level statement (a guess, for a buffer that is not Python)."""
-    return text[:1] not in ("", " ", "\t", "#", ")", "]", "}") and \
-        not text.startswith(("else", "elif", "except", "finally"))
 
 
 # ---------------------------------------------------------------- @recipe

@@ -54,17 +54,6 @@ def ran(demo) -> int:
     return len(runs.read_text().splitlines()) if runs.exists() else 0
 
 
-def spin(seconds, until=lambda: False):
-    from insthub import qt
-
-    app = qt.application()
-    end = time.monotonic() + seconds
-    while time.monotonic() < end and not until():
-        app.processEvents()
-        time.sleep(0.01)
-    return until()
-
-
 def laser_server(name="demo-laser", **kwargs):
     from demolaser_insthub.device import Laser
 
@@ -145,6 +134,7 @@ def test_its_panel_sends_the_power_and_shows_what_the_laser_has(demo, monkeypatc
     qt = pytest.importorskip("insthub.qt", exc_type=ImportError)
     import demolaser
     from demolaser_insthub.ui import panel
+    from qt_helpers import spin
 
     with laser_server() as server:
         laser = server.devices["laser"]

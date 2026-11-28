@@ -28,7 +28,6 @@ import dataclasses
 import difflib
 import inspect
 import json
-import math
 import os
 import re
 import shlex
@@ -388,21 +387,6 @@ def _browse_row(edit: QtWidgets.QLineEdit, slot) -> QtWidgets.QWidget:
     return row
 
 
-def _fit_lines(box: CodeEdit, least: int = 3, most: int = 8) -> None:
-    """Make a box of code as tall as its lines, from `least` of them to `most` (beyond, it scrolls)."""
-    first = box.document().firstBlock()
-    box.blockBoundingRect(first)  # (lays it out; its rectangle itself is no line's height: the last block's
-    layout = first.layout()       # has the document's bottom margin in it)
-    line = layout.lineAt(0).height() if layout.lineCount() else QtGui.QFontMetricsF(box.font()).lineSpacing()
-    lines = max(least, min(most, box.blockCount()))
-    margins, bar = box.contentsMargins(), box.horizontalScrollBar()
-    # (and a pixel more: Qt scrolls a box whose last line reaches its very bottom)
-    height = lines * line + 2 * box.document().documentMargin() + 1 + margins.top() + margins.bottom()
-    if bar.maximum() > bar.minimum():  # (a line wider than the box: its scroll bar takes room below)
-        height += bar.sizeHint().height()
-    box.setFixedHeight(math.ceil(height))
-
-
 def _form() -> QtWidgets.QFormLayout:
     form = QtWidgets.QFormLayout()
     form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
@@ -530,15 +514,10 @@ class ServerDialog(QtWidgets.QDialog):
                                  "e.g. for one that is often unplugged or shared with other software")
         self.args_form = _form()
         self.args_note = ui.label("", "small", wrap=True)
-        # (Enter always starts a line: a value typed, as 100, is often the start of one offered, the default
-        # 1000, which Enter would take instead; Tab takes a completion, else goes on to the next field)
-        self.extra = CodeEdit("toml", accept_on_enter=False, tab_moves_focus=True, gutter=False,
+        # (Tab takes a completion, else goes on to the next field; as tall as its lines, from 3 to 8)
+        self.extra = CodeEdit("toml", tab_moves_focus=True, gutter=False, fit_lines=(3, 8),
                               checker=lambda text: complete.toml_problems(text, "keys"))
         self.extra.setPlaceholderText("more keys, one per line, as in the file:  port = \"/dev/ttyUSB0\"")
-        self.extra.blockCountChanged.connect(self._fit_extra)
-        self.extra.horizontalScrollBar().rangeChanged.connect(self._fit_extra)
-        self.extra.installEventFilter(self)
-        self._fit_extra()
         editor = _form()
         editor.addRow(ui.label("Name", "label"), self.dev_name)
         editor.addRow(ui.label("Description", "label"), self.dev_description)
@@ -882,20 +861,6 @@ class ServerDialog(QtWidgets.QDialog):
         self.extra.set_source(complete.toml_source(complete.TomlContext(
             table=f"devices.{table}", driver=d.driver, args=wanted[2], drivers=wanted[3],
             devices={table: described} if described else {}, skip=skip)))
-
-    def _fit_extra(self, *_) -> None:
-        _fit_lines(self.extra)
-
-    def keyPressEvent(self, event) -> None:
-        if event.key() == Qt.Key.Key_Escape and self.extra.hasFocus():
-            return  # (Esc there closes its completions, which may have just closed by themselves: no Cancel)
-        super().keyPressEvent(event)
-
-    def eventFilter(self, watched, event) -> bool:
-        if watched is getattr(self, "extra", None) and event.type() in (
-                QtCore.QEvent.Type.Show, QtCore.QEvent.Type.StyleChange, QtCore.QEvent.Type.FontChange):
-            self._fit_extra()  # (its margins come from the window's stylesheet once it is shown)
-        return super().eventFilter(watched, event)
 
     def _check_python(self, d: DeviceSpec | None) -> None:
         """Say so when a device's code needs a Python (_needed_python) other than the one its server

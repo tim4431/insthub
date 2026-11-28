@@ -9,14 +9,15 @@ with a popup of completions that insthub's own engine (complete.py) fills.
     retheme_all()  recolour the code boxes of a window after the theme changed (ui.use)
 
 A "source" says what to complete: source(text, pos, explicit) -> (start, items) or None, where each
-item (complete.Item: text, kind, detail, doc, insert, danger, again) would replace text[start:pos],
+item (complete.Item: text, kind, detail, doc, insert, danger, again, back) would replace text[start:pos],
 best first.  `explicit` is True for Ctrl+Space (and for Tab in a CodeLine); without it, the source
 alone decides whether there is anything to show.  A "checker" finds problems: checker(text) ->
 [complete.Problem] (line from 1, col and end_col from 0, message, severity "error" or "warning").
 Both are plain functions: nothing here knows an instrument.
 
-Colours come from Pygments, imported when the first box needs it.  Without it (or if it fails) the
-text has one colour, and all else works.  Keys, in a box that can be edited:
+Colours come from Pygments, imported when the first box is shown (or asked what its cursor is in: a
+string, a comment), not when a window that has one is built.  Without it (or if it fails) the text
+has one colour, and all else works.  Keys, in a box that can be edited:
 
     Enter           keeps the indentation; one more after ':' (Python) or an open bracket
     :               (Python) after else, elif, except or finally: the line goes back to the
@@ -45,6 +46,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import math
 import re
 
 from . import widgets as ui
@@ -70,11 +72,7 @@ _BRACKET = re.compile(r"[()\[\]{}]")
 _NAME_END = re.compile(r"[A-Za-z_][A-Za-z0-9_]*$")
 _MOST = 200  #: completions shown at most
 _CHECK_MS = 300  #: the checker runs this long after the last change
-
-
-def _value(enum) -> int:
-    """An enum as the int some Qt calls take (enums differ between bindings)."""
-    return enum.value if hasattr(enum, "value") else int(enum)
+_FIND_MS = 100  #: an open find bar finds the matches again this long after the last change
 
 
 def _logged(method):
@@ -90,7 +88,15 @@ def _logged(method):
     return run
 
 
-_ROLE_PROP = _value(QtGui.QTextFormat.Property.UserProperty) + 1  # (a colour's role, kept in its format)
+def _log_once(owner, what: str) -> None:
+    """Log the exception being handled, the first time `owner` fails so (its `_failed`): one that
+    would come again at each key, line or paint is said once."""
+    if not owner._failed:
+        owner._failed = True
+        _log.exception("code editor: %s", what)
+
+
+_ROLE_PROP = ui._flags(QtGui.QTextFormat.Property.UserProperty) + 1  # (a colour's role, kept in its format)
 
 
 # ---------------------------------------------------------------- lexing: Pygments, one line at a time
@@ -272,8 +278,9 @@ def _readable(value: str, t: ui.Theme, ratio: float = 4.5) -> QtGui.QColor:
     return ink
 
 
-def _role_colour(role: str, t: ui.Theme) -> QtGui.QColor:
-    source = _ROLE_COLOURS[role]
+def _colour(source, t: ui.Theme) -> QtGui.QColor:
+    """The colour a role or a glyph takes from `source` (as in _ROLE_COLOURS: a series colour's index,
+    "muted" or "bad"), readable on code's background."""
     value = t.series[source] if isinstance(source, int) else ui.STATUS["bad"] if source == "bad" else t.muted
     return _readable(value, t)
 
@@ -281,13 +288,13 @@ def _role_colour(role: str, t: ui.Theme) -> QtGui.QColor:
 def _formats(t: ui.Theme) -> dict:
     """role -> the QTextCharFormat it is shown in, in theme `t`."""
     out = {}
-    for role in _ROLE_COLOURS:
+    for role, source in _ROLE_COLOURS.items():
         fmt = QtGui.QTextCharFormat()
-        fmt.setForeground(_role_colour(role, t))
+        fmt.setForeground(_colour(source, t))
         if role == "comment":
             fmt.setFontItalic(True)
         if role == "table":
-            fmt.setFontWeight(_value(QtGui.QFont.Weight.DemiBold))
+            fmt.setFontWeight(ui._flags(ui._SEMIBOLD))
         fmt.setProperty(_ROLE_PROP, role)
         out[role] = fmt
     return out
@@ -305,7 +312,7 @@ class _Highlighter(QtGui.QSyntaxHighlighter):
         self._ids: dict[tuple, int] = {("root",): 0}
         self._table, self._roles = _role_table(language), {}
         self.formats = _formats(ui.current())
-        self._failed = False
+        self._failed = False  # (a line could not be coloured: said once)
 
     def role(self, ttype) -> str | None:
         """The role of a token type (None: shown in the ink)."""
@@ -319,21 +326,20 @@ class _Highlighter(QtGui.QSyntaxHighlighter):
         role = self._roles[ttype] = self._table.get(kind) if kind is not None else None
         return role
 
+    def _stack(self, state: int) -> tuple:
+        """The stack of states a block state stands for (the root's for -1, a block not coloured)."""
+        return self._stacks[state] if 0 <= state < len(self._stacks) else ("root",)
+
     def stack_before(self, block) -> tuple:
         """The lexer's state at the start of a block (where the one before it ended)."""
         before = block.previous()
-        state = before.userState() if before.isValid() else -1
-        return self._stacks[state] if 0 <= state < len(self._stacks) else ("root",)
+        return self._stack(before.userState() if before.isValid() else -1)
 
     def highlightBlock(self, text: str) -> None:
-        state = self.previousBlockState()
-        stack = self._stacks[state] if 0 <= state < len(self._stacks) else ("root",)
         try:
-            tokens, stack = _lex_line(self.lexer, text + "\n", stack)
+            tokens, stack = _lex_line(self.lexer, text + "\n", self._stack(self.previousBlockState()))
         except Exception:  # noqa: BLE001 - that line stays in one colour, and the editor goes on
-            if not self._failed:
-                self._failed = True
-                _log.exception("code editor: a line could not be coloured")
+            _log_once(self, "a line could not be coloured")
             self.setCurrentBlockState(0)
             return
         wide = not text.isascii() and _ASTRAL.search(text) is not None
@@ -471,15 +477,18 @@ def _rough_context(text: str, comment: str) -> tuple[str, int | None]:
 
 
 def _severity(problem) -> str:
-    return "warning" if getattr(problem, "severity", "error") == "warning" else "error"
+    return "warning" if problem.severity == "warning" else "error"
 
 
-def _matched(label: str, typed: str) -> set:
-    """The characters of `label` that what was typed matched (drawn in bold): a prefix, or the typed
-    characters in order."""
+def _matched(item, typed: str) -> set:
+    """The characters of an item's text that what was typed matched (drawn in bold): those its
+    source says (`matched`, as complete.rank() sets it), else a prefix, or the typed characters in
+    order."""
     if not typed:
         return set()
-    low, want = label.lower(), typed.lower()
+    if getattr(item, "matched", ()):
+        return set(item.matched)
+    low, want = str(item.text).lower(), typed.lower()
     if low.startswith(want):
         return set(range(len(want)))
     found, at = set(), 0
@@ -500,19 +509,25 @@ _GLYPHS = {"device": ("D", 0), "command": ("C", 6), "property": ("P", 2), "metho
            "value": ("V", 1), "snippet": ("S", "muted")}
 
 
-def _glyph_colour(kind: str, t: ui.Theme) -> QtGui.QColor:
-    source = _GLYPHS.get(kind, ("", "muted"))[1]
-    return _readable(t.series[source] if isinstance(source, int) else t.muted, t)
-
-
 def _detail(item) -> str:
-    return (getattr(item, "detail", "") or "").split("\n", 1)[0]
+    return item.detail.split("\n", 1)[0]
 
 
 def _inserted(item) -> str:
     """What taking an item puts in: its `insert`, else its text."""
-    insert = getattr(item, "insert", None)
-    return str(item.text if insert is None else insert)
+    return str(item.text if item.insert is None else item.insert)
+
+
+def _theme_of(widget: QtWidgets.QWidget) -> ui.Theme:
+    """The theme a widget is drawn in: the `theme` of the nearest of it and the widgets it is in that
+    has one (a panel in another program, whose colours follow the desktop: controls._Part), else the
+    window's (ui.current())."""
+    while widget is not None:
+        t = getattr(widget, "theme", None)
+        if isinstance(t, ui.Theme):
+            return t
+        widget = widget.parentWidget()
+    return ui.current()
 
 
 class _Popup(QtWidgets.QWidget):
@@ -562,7 +577,7 @@ class _Popup(QtWidgets.QWidget):
         label = max((wide.horizontalAdvance(str(i.text)) for i in sample), default=80)
         detail = min(self.DETAIL, max((fine.horizontalAdvance(_detail(i)) for i in sample), default=0))
         width = 30 + label + (20 + detail if detail else 0) + 14
-        self._doc_lines = 2 if any(getattr(i, "doc", "") or self._elided(i, fine) for i in items) else 0
+        self._doc_lines = 2 if any(i.doc or self._elided(i, fine) for i in items) else 0
         height = min(self.ROWS, len(items)) * self.row_height() + 8
         if self._doc_lines:
             height += self._doc_lines * fine.lineSpacing() + 12
@@ -655,7 +670,7 @@ class _Popup(QtWidgets.QWidget):
 
     # -- painting
     def paintEvent(self, event) -> None:
-        t = getattr(self._owner, "theme", None) or ui.current()  # (a CodeLine's own: in a panel, see set_theme)
+        t = _theme_of(self._owner)  # (in a panel in another program, the panel's)
         p = QtGui.QPainter(self)
         try:
             self._paint(p, t)
@@ -681,16 +696,16 @@ class _Popup(QtWidgets.QWidget):
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(QtGui.QColor(t.accent_soft))
                 p.drawRoundedRect(row, 4, 4)
-            self._glyph(p, QtCore.QRectF(row.left() + 4, row.top() + (h - 16) / 2, 16, 16),
-                        str(getattr(item, "kind", "")), small, t)
+            self._glyph(p, QtCore.QRectF(row.left() + 4, row.top() + (h - 16) / 2, 16, 16), item.kind,
+                        small, t)
             detail = _detail(item)
             detail = fine.elidedText(detail, Qt.TextElideMode.ElideRight, self.DETAIL) if detail else ""
             room = fine.horizontalAdvance(detail) + 16 if detail else 0
             x, right = row.left() + 26, row.right() - 8
             p.save()
             p.setClipRect(QtCore.QRectF(x, row.top(), max(0.0, right - room - x), h))
-            ink = QtGui.QColor(ui.STATUS["bad"] if getattr(item, "danger", False) else t.ink)
-            marks, text = _matched(str(item.text), self.typed), str(item.text)
+            ink = QtGui.QColor(ui.STATUS["bad"] if item.danger else t.ink)
+            marks, text = _matched(item, self.typed), str(item.text)
             start = 0
             while start < len(text):  # (runs of plain and of bold characters)
                 on = start in marks
@@ -714,9 +729,8 @@ class _Popup(QtWidgets.QWidget):
             p.setPen(QtGui.QPen(QtGui.QColor(t.border), 1))
             p.drawLine(QtCore.QPointF(1, top), QtCore.QPointF(self.width() - 1, top))
             item = self.current()  # (its doc; without one, its detail, or what kind it is)
-            doc = " ".join(str(getattr(item, "doc", "") or getattr(item, "detail", "") or getattr(item, "kind", "")
-                               ).split()) if item is not None else ""
-            if item is not None and self._elided(item, fine) and getattr(item, "doc", ""):
+            doc = " ".join(str(item.doc or item.detail or item.kind).split()) if item is not None else ""
+            if item is not None and self._elided(item, fine) and item.doc:
                 doc = f"{_detail(item)}  ·  {doc}"  # (the signature its row had to cut, in full)
             p.setFont(small)
             p.setPen(QtGui.QColor(t.ink2))
@@ -726,8 +740,8 @@ class _Popup(QtWidgets.QWidget):
 
     @staticmethod
     def _glyph(p: QtGui.QPainter, rect: QtCore.QRectF, kind: str, font: QtGui.QFont, t: ui.Theme) -> None:
-        letter = _GLYPHS.get(kind, ("·", "muted"))[0]
-        colour = _glyph_colour(kind, t)
+        letter, source = _GLYPHS.get(kind, ("·", "muted"))
+        colour = _colour(source, t)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(ui.color(colour.name(), 0.16))
         p.drawRoundedRect(rect, 4, 4)
@@ -742,24 +756,24 @@ class _Completion:
     puts the item taken into the text.  The host keeps the keyboard throughout, and hands over the
     keys that move in the list or take an item (key()).  The host has _completion_text() -> (text,
     pos), _completion_replace(start, end, text, back) (one step to undo; the cursor `back` characters
-    before the end of `text`) and _completion_anchor(start) -> the global rectangle of the text from
-    `start`; nothing is put in while it is read-only."""
+    before the end of `text`) and _completion_anchor(typed) -> the global rectangle of where `typed`,
+    the text just before the cursor, starts; nothing is put in while it is read-only."""
 
     def __init__(self, host, accept_on_enter: bool):
         self.host, self.accept_on_enter = host, accept_on_enter
         self.source = None
         self.start = 0
         self.popup: _Popup | None = None
-        self._failed = False
+        self._failed = False  # (the source failed: said once)
 
     def is_open(self) -> bool:
         return self.popup is not None and self.popup.isVisible()
 
-    def query(self, explicit: bool):
-        """(start, items) from the source, or None: nothing to show, or the source failed."""
+    def query(self, explicit: bool, text: str, pos: int):
+        """(start, items) from the source for `text`, the cursor at `pos`, or None: nothing to show,
+        or the source failed."""
         if self.source is None:
             return None
-        text, pos = self.host._completion_text()
         try:
             got = self.source(text, pos, explicit)
             if not got:
@@ -767,9 +781,7 @@ class _Completion:
             start, items = got
             start, items = int(start), list(items)[:_MOST]
         except Exception:  # noqa: BLE001 - no completions, and the typing goes on
-            if not self._failed:
-                self._failed = True
-                _log.exception("code editor: completions failed")
+            _log_once(self, "completions failed")
             return None
         if not items or not 0 <= start <= pos:
             return None
@@ -777,20 +789,21 @@ class _Completion:
 
     def ask(self, explicit: bool) -> bool:
         """Ask the source at the cursor and show what it gives (or close): whether it shows."""
-        got = self.query(explicit)
+        text, pos = self.host._completion_text()  # (once: in a CodeEdit, a copy of the whole text)
+        got = self.query(explicit, text, pos)
         if got is None:
             self.close()
             return False
-        self.show(*got)
+        self.show(*got, text[got[0]:pos])
         return True
 
-    def show(self, start: int, items: list) -> None:
-        text, pos = self.host._completion_text()
+    def show(self, start: int, items: list, typed: str) -> None:
+        """Show `items` for what was typed from `start` (`typed`: up to the cursor)."""
         self.start = start
         if self.popup is None:
             self.popup = _Popup(self.host, self.take)
-        self.popup.fill(items, text[start:pos])
-        self.popup.place(self.host._completion_anchor(start))
+        self.popup.fill(items, typed)
+        self.popup.place(self.host._completion_anchor(typed))
         self.popup.show()
 
     def close(self) -> None:
@@ -800,7 +813,8 @@ class _Completion:
     def follow(self) -> None:
         """Put the popup under the text again (its box moved or changed size)."""
         if self.is_open():
-            self.popup.place(self.host._completion_anchor(self.start))
+            text, pos = self.host._completion_text()
+            self.popup.place(self.host._completion_anchor(text[self.start:pos]))
 
     def take(self, item=None, start: int | None = None) -> None:
         """Put an item (the selected one) in place of what was typed for it; the cursor goes after
@@ -817,9 +831,9 @@ class _Completion:
         if not 0 <= self.start <= pos:
             return
         insert = _inserted(item)
-        back = max(0, min(int(getattr(item, "back", 0) or 0), len(insert)))
+        back = max(0, min(item.back, len(insert)))
         self.host._completion_replace(self.start, pos, insert, back)
-        if getattr(item, "again", False):
+        if item.again:
             self.ask(False)
 
     def typed_already(self) -> bool:
@@ -866,6 +880,17 @@ class _Completion:
 
 
 # ---------------------------------------------------------------- the gutter and the find bar
+def _tip(event, tip: str, widget: QtWidgets.QWidget) -> bool:
+    """Answer a ToolTip event over `widget`: show `tip` (the messages of the problems there), or,
+    with none, no tip."""
+    if tip:
+        QtWidgets.QToolTip.showText(event.globalPos(), tip, widget)
+    else:
+        QtWidgets.QToolTip.hideText()
+        event.ignore()
+    return True
+
+
 class _Gutter(QtWidgets.QWidget):
     """The line numbers, left of the code (Qt's Code Editor example), and a dot on a line with a
     problem (its message on hover)."""
@@ -873,7 +898,7 @@ class _Gutter(QtWidgets.QWidget):
     def __init__(self, editor: CodeEdit):
         super().__init__(editor)
         self.editor = editor
-        self._failed = False
+        self._failed = False  # (it could not be drawn: said once)
 
     def sizeHint(self) -> QtCore.QSize:
         return QtCore.QSize(self.editor._gutter_width(), 0)
@@ -883,9 +908,7 @@ class _Gutter(QtWidgets.QWidget):
         try:
             self.editor._paint_gutter(p, event.rect())
         except Exception:  # noqa: BLE001 - see _Popup.paintEvent
-            if not self._failed:
-                self._failed = True
-                _log.exception("code editor: the line numbers could not be drawn")
+            _log_once(self, "the line numbers could not be drawn")
         finally:
             p.end()
 
@@ -893,12 +916,7 @@ class _Gutter(QtWidgets.QWidget):
         if event.type() == QtCore.QEvent.Type.ToolTip:
             block = self.editor._block_at(event.pos().y())
             tip = self.editor._problems_on(block.blockNumber()) if block is not None else ""
-            if tip:
-                QtWidgets.QToolTip.showText(event.globalPos(), tip, self)
-            else:
-                QtWidgets.QToolTip.hideText()
-                event.ignore()
-            return True
+            return _tip(event, tip, self)
         return super().event(event)
 
     @_logged
@@ -970,6 +988,10 @@ class _FindBar(QtWidgets.QFrame):
         row.addWidget(close)
         self.matches: list[tuple[int, int]] = []
         self._origin = 0
+        self._later = QtCore.QTimer(self)  # (the search after an edit: see edited)
+        self._later.setSingleShot(True)
+        self._later.setInterval(_FIND_MS)
+        self._later.timeout.connect(self.refresh)
         self.field.textChanged.connect(lambda *_: self.search())
         self.hide()
 
@@ -1006,6 +1028,7 @@ class _FindBar(QtWidgets.QFrame):
     @_logged
     def close_bar(self) -> None:
         self.hide()
+        self._later.stop()
         self.matches = []
         self.editor._set_find_marks([])
         self.editor.setFocus(Qt.FocusReason.OtherFocusReason)
@@ -1020,8 +1043,16 @@ class _FindBar(QtWidgets.QFrame):
         else:
             self._say(None)
 
+    def edited(self) -> None:
+        """The text changed: find the matches again once the typing stops for a moment (a search goes
+        over the whole text, too long to run at each key)."""
+        self._later.start()
+
+    @_logged
     def refresh(self) -> None:
         """Find the matches again after an edit; the cursor stays where it is."""
+        if self.isHidden():
+            return
         self._find_all()
         at = self.editor.textCursor().selectionStart()
         self._say(next((i for i, (a, _) in enumerate(self.matches) if a == at), None))
@@ -1072,35 +1103,69 @@ class _FindBar(QtWidgets.QFrame):
 
 
 # ---------------------------------------------------------------- the editor
-class CodeEdit(QtWidgets.QPlainTextEdit):
+class _Completing:
+    """Mixin of the hosts of a _Completion (`self._completion`), a CodeEdit and a CodeLine: the popup
+    closes when the box loses the focus, is clicked or is hidden."""
+
+    def set_source(self, source) -> None:
+        """What completes the text (see the module's docstring); None: nothing does."""
+        self._completion.source = source
+        self._completion.close()
+
+    @_logged
+    def focusOutEvent(self, event) -> None:
+        self._completion.close()
+        super().focusOutEvent(event)
+
+    @_logged
+    def mousePressEvent(self, event) -> None:
+        self._completion.close()
+        super().mousePressEvent(event)
+
+    @_logged
+    def hideEvent(self, event) -> None:
+        self._completion.close()
+        super().hideEvent(event)
+
+
+class CodeEdit(_Completing, QtWidgets.QPlainTextEdit):
     """A box of code.  `language`: "python", "toml" or "text" (no colours, no comments).  `source`
     and `checker`: see the module's docstring.  `first_line`: the number of its first line in the
     file (a recipe shown from line 12).  `accept_on_enter`: whether Enter takes a completion, as Tab
-    does (else it starts a line).  `tab_moves_focus`: Tab goes on to the next field when no popup is
-    open (a box of a few lines in a form), instead of indenting (Ctrl+M switches it).  `gutter`:
-    the line numbers.
+    does (else it starts a line); by default it does, but in TOML, where a value typed, as
+    points = 100, is often the start of one offered, 1000.  `tab_moves_focus`: Tab goes on to the
+    next field when no popup is open (a box of a few lines in a form), instead of indenting (Ctrl+M
+    switches it).  `gutter`: the line numbers.  `fit_lines`: (least, most): the box is as tall as
+    its lines, from `least` of them to `most` (beyond, it scrolls), and stays so as they change
+    (height_for gives the height of a number of lines).
 
     load_text() and text_for_save() keep the file's line endings (Qt keeps only LF) and its indent,
-    which Tab then uses; and every character, but those unkeepable() names, which a caller shows
-    read-only.  The QPlainTextEdit API keeps working: setPlainText, toPlainText,
-    textChanged (only for edits: recolouring does not emit it), extraSelections (only the mark
-    layers in a read-only box), setExtraSelections (a layer of its own, kept when the editor redraws
-    its marks), placeholderText, setReadOnly."""
+    which Tab then uses; and every character, but those unkeepable() names: a text load_text is
+    given that holds one is shown read-only.  set_read_only(why) makes it read-only for a reason of
+    the caller's; read_only_reason says either.  The QPlainTextEdit API keeps working:
+    setPlainText, toPlainText, textChanged (only for edits: recolouring does not emit it),
+    extraSelections (only the mark layers in a read-only box), setExtraSelections (a layer of its
+    own, kept when the editor redraws its marks), placeholderText, setReadOnly (the caller's lock,
+    with no reason; read_only_reason can be set beside it)."""
 
     dirtyChanged = Signal(bool)  #: the text was changed since it was loaded or saved (or is again as it was)
     saveRequested = Signal()  #: Ctrl+S
 
     def __init__(self, language: str = "python", *, read_only: bool = False, source=None, checker=None,
-                 first_line: int = 1, accept_on_enter: bool = True, tab_moves_focus: bool = False,
-                 gutter: bool = True, parent=None):
+                 first_line: int = 1, accept_on_enter: bool | None = None, tab_moves_focus: bool = False,
+                 gutter: bool = True, fit_lines: tuple[int, int] | None = None, parent=None):
         super().__init__(parent)
         self.language = "text"
         self._first = first_line
         self._indent, self._line_end = " " * 4, "\n"
         self._kept: str | None = None  # (the text as last loaded, set or saved: see revert)
-        self.read_only_reason = ""  #: why it is read-only: said when something is typed in it ("": nothing said)
+        self._locked, self._lock_reason = False, ""  # (the caller's: setReadOnly, set_read_only)
+        self._unkeepable = ""  # (what the text load_text was given cannot keep: see unkeepable)
         self._tab_moves_focus = tab_moves_focus
+        self._enter_takes = accept_on_enter  # (None: as the language has it, see set_language)
+        self._fit = fit_lines
         self._highlighter: _Highlighter | None = None
+        self._colours_due = False  # (a highlighter is to be put on, once one is needed: see _lexed)
         self._comment = ""
         self._line_marks: dict[str, list[int]] = {}  # layer -> its lines (set_marks)
         self._find_spans: list[tuple[int, int]] = []
@@ -1111,21 +1176,20 @@ class CodeEdit(QtWidgets.QPlainTextEdit):
         self._closer_block = -1
         self._edits = 0
         self._checker = checker
-        self._check_failed = False
+        self._failed = False  # (the checker failed: said once)
         self._find: _FindBar | None = None
-        self._completion = _Completion(self, accept_on_enter)
+        self._completion = _Completion(self, bool(accept_on_enter))
         self._completion.source = source
-        self._gutter_on = gutter
         self._gutter = _Gutter(self)
         self._gutter.setVisible(gutter)
         self.setProperty("role", "code")
-        fixed = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont)
-        self.setFont(fixed)
-        family = fixed.family().replace('"', "")  # (the window's stylesheet says "monospace", which may not
-        self.setStyleSheet(f'QPlainTextEdit {{ font-family: "{family}"; }}')  # be fixed-pitch: Windows)
+        ui.fixed_pitch(self)
         self.setLineWrapMode(QtWidgets.QPlainTextEdit.LineWrapMode.NoWrap)
         self.setCornerWidget(QtWidgets.QWidget())  # (where the two scroll bars meet: the box's own background)
-        self.blockCountChanged.connect(lambda *_: self._fit_gutter())
+        self.blockCountChanged.connect(self._fit_gutter)
+        if fit_lines is not None:
+            self.blockCountChanged.connect(self._fit_height)
+            self.horizontalScrollBar().rangeChanged.connect(self._fit_height)  # (its bar shows, or goes)
         self.updateRequest.connect(self._scrolled)
         self.cursorPositionChanged.connect(self._cursor_moved)
         self.textChanged.connect(self._changed)
@@ -1138,6 +1202,7 @@ class CodeEdit(QtWidgets.QPlainTextEdit):
         self.setReadOnly(read_only)
         self.set_language(language)
         self._fit_gutter()
+        self._fit_height()
 
     # -- what callers use ----------------------------------------------------------
     def set_language(self, language: str) -> None:
@@ -1146,6 +1211,8 @@ class CodeEdit(QtWidgets.QPlainTextEdit):
             raise ValueError(f"no such language: {language!r} (one of {', '.join(LANGUAGES)})")
         self.language = language
         self._comment = "#" if language in ("python", "toml") else ""
+        if self._enter_takes is None:  # (TOML: Enter starts a line, Tab takes a completion; see the class)
+            self._completion.accept_on_enter = language != "toml"
         old, self._highlighter = self._highlighter, None
         if old is not None:
             blocked, modified = self.blockSignals(True), self.document().isModified()
@@ -1155,10 +1222,9 @@ class CodeEdit(QtWidgets.QPlainTextEdit):
                 self.document().setModified(modified)
                 self.blockSignals(blocked)
             old.deleteLater()
-        lexer = _lexer(language)
-        if lexer is not None:
-            self._highlighter = _Highlighter(self.document(), lexer, language)
-            self._recolour()
+        self._colours_due = language in ("python", "toml")
+        if self.isVisible():
+            self._lexed()
 
     def set_first_line(self, n: int) -> None:
         """The number the gutter shows for the first line (the line of the file it is)."""
@@ -1166,35 +1232,74 @@ class CodeEdit(QtWidgets.QPlainTextEdit):
         self._fit_gutter()
         self._gutter.update()
 
-    def set_source(self, source) -> None:
-        self._completion.source = source
-        self._completion.close()
-
     def set_checker(self, checker) -> None:
-        self._checker, self._check_failed = checker, False
+        self._checker, self._failed = checker, False
         if checker is None:
             self._check_timer.stop()
             self.set_problems([])
         else:
             self._check_timer.start()
 
+    @property
+    def read_only_reason(self) -> str:
+        """Why it is read-only, said when something is typed in it ("": nothing said): the caller's
+        reason (set_read_only), else what the text load_text was given cannot keep (unkeepable)."""
+        return (self._lock_reason if self._locked else "") or self._unkeepable
+
+    @read_only_reason.setter
+    def read_only_reason(self, why: str) -> None:
+        self._lock_reason = why
+
+    def set_read_only(self, why: str) -> None:
+        """Make it read-only for a reason of the caller's (`why`, said when something is typed in it:
+        "the file is not yours to write"), or not (""): a text load_text was given that it cannot
+        keep (unkeepable) keeps it read-only whatever this says."""
+        self._lock_reason = why
+        self.setReadOnly(bool(why))
+
     def load_text(self, text: str, keep_place: bool = False) -> None:
         """Show a file's text, to edit: its line ending (CRLF or LF) and indent (a tab, or N spaces)
-        are remembered, it is not dirty, and nothing is left to undo.  `keep_place`: the same file
-        read again, so the cursor stays on its line and the view where it was."""
+        are remembered, it is not dirty, and nothing is left to undo; it is read-only while the text
+        holds what it cannot keep (unkeepable).  `keep_place`: the same file read again, so the
+        cursor stays on its line and the view where it was."""
         cursor = self.textCursor()
-        line, col, scrolled = cursor.blockNumber(), cursor.positionInBlock(), self.verticalScrollBar().value()
+        line, col = cursor.blockNumber() + 1, _py(cursor.block().text(), cursor.positionInBlock())
+        scrolled = self.verticalScrollBar().value()
         self._line_end = _newline_of(text)
         self._indent = _guess_indent(text)
         self.setPlainText(text)
+        self._hold(unkeepable(text))
         self.document().setModified(False)
         self.document().clearUndoRedoStacks()
         if keep_place:
-            block = self.document().findBlockByNumber(min(line, self.blockCount() - 1))
-            cursor = QtGui.QTextCursor(block)
-            cursor.setPosition(block.position() + min(col, block.length() - 1))
-            self.setTextCursor(cursor)
+            self.go_to(line, col)
             self.verticalScrollBar().setValue(scrolled)
+
+    def go_to(self, line: int, col: int = 0) -> None:
+        """Put the cursor on line `line` of the text (from 1, as a complete.Problem counts; not the
+        number the gutter shows, which starts at first_line), before its character `col` (from 0, a
+        Python index; past the end of the line: at its end)."""
+        doc = self.document()
+        block = doc.findBlockByNumber(max(0, min(int(line) - 1, doc.blockCount() - 1)))
+        cursor = QtGui.QTextCursor(block)
+        cursor.setPosition(block.position() + min(_u16(block.text(), max(0, int(col))), block.length() - 1))
+        self.setTextCursor(cursor)
+
+    def height_for(self, lines: int) -> int:
+        """The height that shows `lines` lines exactly (and the scroll bar under them while a line is
+        wider than the box), as the box is laid out now: its margins are the window's stylesheet's
+        once it is shown (fit_lines measures again then)."""
+        first = self.document().firstBlock()
+        self.blockBoundingRect(first)  # (lays it out; its rectangle itself is no line's height: the
+        layout = first.layout()        # last block's has the document's bottom margin in it)
+        line = layout.lineAt(0).height() if layout.lineCount() else \
+            QtGui.QFontMetricsF(self.font()).lineSpacing()
+        margins, bar = self.contentsMargins(), self.horizontalScrollBar()
+        # (and a pixel more: Qt scrolls a box whose last line reaches its very bottom)
+        height = lines * line + 2 * self.document().documentMargin() + 1 + margins.top() + margins.bottom()
+        if bar.maximum() > bar.minimum():  # (a line wider than the box: its scroll bar takes room below)
+            height += bar.sizeHint().height()
+        return math.ceil(height)
 
     def text_for_save(self) -> str:
         """The text as the file should have it: with the line ending it was loaded with (and every
@@ -1249,9 +1354,7 @@ class CodeEdit(QtWidgets.QPlainTextEdit):
         try:
             problems = list(self._checker(self._plain()) or [])
         except Exception:  # noqa: BLE001 - no marks, and the editing goes on
-            if not self._check_failed:
-                self._check_failed = True
-                _log.exception("code editor: the checker failed")
+            _log_once(self, "the checker failed")
             problems = []
         self.set_problems(problems)
 
@@ -1280,8 +1383,13 @@ class CodeEdit(QtWidgets.QPlainTextEdit):
         self._closers.clear()
         self._kept = text
         super().setPlainText(text)
+        self._hold("")  # (not a text load_text was given: what that one could not keep is gone with it)
 
     def setReadOnly(self, on: bool) -> None:
+        """The caller's lock (QPlainTextEdit's own); read-only also while the text holds what the box
+        cannot keep (see read_only_reason)."""
+        self._locked = bool(on)
+        on = self._locked or bool(self._unkeepable)
         modified = self.document().isModified()
         super().setReadOnly(on)
         if self.isUndoRedoEnabled() == on:  # (nothing to undo in a box to read; and no copy kept of what is cut)
@@ -1296,6 +1404,24 @@ class CodeEdit(QtWidgets.QPlainTextEdit):
     def _plain(self) -> str:
         """The text exactly (toPlainText() makes a no-break space a space)."""
         return self.document().toRawText().replace("\u2029", "\n")
+
+    def _hold(self, why: str) -> None:
+        """Note what the text cannot keep (unkeepable; "": nothing): it is read-only while it holds that."""
+        if why != self._unkeepable:
+            self._unkeepable = why
+            self.setReadOnly(self._locked)
+
+    def _lexed(self) -> _Highlighter | None:
+        """The highlighter, put on the first time one is needed: when the box is shown, or asked what
+        its cursor is in (a string, a comment) or which of its brackets are code.  So Pygments is
+        imported once a box of code shows, not while a window that has one is built."""
+        if self._colours_due:
+            self._colours_due = False
+            lexer = _lexer(self.language)
+            if lexer is not None:
+                self._highlighter = _Highlighter(self.document(), lexer, self.language)
+                self._recolour()
+        return self._highlighter
 
     def _recolour(self) -> None:
         """Colour every line again (a new theme, a language), without textChanged: Qt emits it then,
@@ -1318,7 +1444,7 @@ class CodeEdit(QtWidgets.QPlainTextEdit):
         if self._checker is not None:
             self._check_timer.start()
         if self._find is not None and self._find.isVisible():
-            self._find.refresh()
+            self._find.edited()
 
     def _modified(self, on) -> None:
         self.dirtyChanged.emit(bool(on))
@@ -1328,6 +1454,7 @@ class CodeEdit(QtWidgets.QPlainTextEdit):
 
     def _role_ranges(self, block) -> list[tuple[int, int, str]]:
         """(start, end, role) of the coloured parts of a block, as Python indices."""
+        self._lexed()
         text, out = block.text(), []
         for r in block.layout().formats():
             role = r.format.stringProperty(_ROLE_PROP)
@@ -1339,7 +1466,7 @@ class CodeEdit(QtWidgets.QPlainTextEdit):
         """What the text before `col` (a Python index) leaves the cursor in: "string", "comment" or
         "code"."""
         text = block.text()[:col]
-        h = self._highlighter
+        h = self._lexed()
         if h is None:
             return _rough_context(text, self._comment)[0]
         try:
@@ -1354,7 +1481,7 @@ class CodeEdit(QtWidgets.QPlainTextEdit):
         """`before` (the start of a block's text) without a comment at its end."""
         if not self._comment:
             return before
-        if self._highlighter is None:
+        if self._lexed() is None:
             at = _rough_context(before, self._comment)[1]
         else:
             at = next((a for a, _, role in self._role_ranges(block) if role == "comment"), None)
@@ -1650,7 +1777,8 @@ class CodeEdit(QtWidgets.QPlainTextEdit):
     def _delete_lines(self) -> None:
         """Ctrl+Shift+K: the line (each selected line) gone, the cursor in the line that comes up."""
         _, last, start, end, _ = self._span()
-        col = self.textCursor().positionInBlock()
+        cursor = self.textCursor()
+        col = _py(cursor.block().text(), cursor.positionInBlock())
         edit = QtGui.QTextCursor(self.document())
         if last.next().isValid():
             edit.setPosition(start)
@@ -1659,10 +1787,7 @@ class CodeEdit(QtWidgets.QPlainTextEdit):
             edit.setPosition(max(0, start - 1))
             edit.setPosition(end, QtGui.QTextCursor.MoveMode.KeepAnchor)
         edit.removeSelectedText()
-        block = edit.block()
-        cursor = QtGui.QTextCursor(block)
-        cursor.setPosition(block.position() + min(col, block.length() - 1))
-        self.setTextCursor(cursor)
+        self.go_to(edit.blockNumber() + 1, col)
 
     def _open_line(self, above: bool) -> None:
         """Ctrl+Enter: a new line below this one, as Enter at its end makes; Ctrl+Shift+Enter: one
@@ -1859,12 +1984,17 @@ class CodeEdit(QtWidgets.QPlainTextEdit):
         end = cursor.position()
         cursor.setPosition(end - len(closer))
         self.setTextCursor(cursor)
-        for n in range(len(closer)):
+        self._mark_closers(end, len(closer))
+        return True
+
+    def _mark_closers(self, end: int, n: int) -> None:
+        """The `n` characters before `end` (Qt's position) are closers the editor put in itself:
+        typing one there steps over it."""
+        for k in range(n):
             mark = QtGui.QTextCursor(self.document())
-            mark.setPosition(end - n)
+            mark.setPosition(end - k)
             self._closers.append(mark)
         del self._closers[:-20]
-        return True
 
     def _closed_here(self, pos: int) -> bool:
         """Whether the character at `pos` is a closer the editor put in itself."""
@@ -1884,47 +2014,22 @@ class CodeEdit(QtWidgets.QPlainTextEdit):
         cursor.insertText(new)
         cursor.endEditBlock()
         after = cursor.position()
-        back = len(new[len(new) - back:].encode("utf-16-le")) // 2 if back else 0  # (Qt's units)
+        tail = new[len(new) - back:]
+        back = _u16(tail, len(tail))  # (Qt's units)
         cursor.setPosition(after - back)
         self.setTextCursor(cursor)
-        for n in range(back):  # (the closers after the cursor are the editor's: typing one steps over it)
-            mark = QtGui.QTextCursor(self.document())
-            mark.setPosition(after - n)
-            self._closers.append(mark)
-        del self._closers[:-20]
+        self._mark_closers(after, back)  # (the closers after the cursor are the editor's)
 
-    def _completion_anchor(self, start: int) -> QtCore.QRect:
-        text = self._plain()
-        cursor = QtGui.QTextCursor(self.document())
-        cursor.setPosition(_u16(text, start))
+    def _completion_anchor(self, typed: str) -> QtCore.QRect:
+        cursor = self.textCursor()  # (a copy: moving it moves nothing in the box)
+        cursor.setPosition(max(0, cursor.position() - _u16(typed, len(typed))))
         rect = self.cursorRect(cursor)
         return QtCore.QRect(self.viewport().mapToGlobal(rect.topLeft()), rect.size())
 
-    # -- the mouse and focus ---------------------------------------------------------
-    @_logged
-    def focusOutEvent(self, event) -> None:
-        self._completion.close()
-        super().focusOutEvent(event)
-
-    @_logged
-    def mousePressEvent(self, event) -> None:
-        self._completion.close()
-        super().mousePressEvent(event)
-
-    @_logged
-    def hideEvent(self, event) -> None:
-        self._completion.close()
-        super().hideEvent(event)
-
+    # -- the mouse -------------------------------------------------------------------
     def viewportEvent(self, event) -> bool:
         if event.type() == QtCore.QEvent.Type.ToolTip:
-            tip = self._problem_at(event.pos())
-            if tip:
-                QtWidgets.QToolTip.showText(event.globalPos(), tip, self.viewport())
-            else:
-                QtWidgets.QToolTip.hideText()
-                event.ignore()
-            return True
+            return _tip(event, self._problem_at(event.pos()), self.viewport())
         return super().viewportEvent(event)
 
     @_logged
@@ -1951,15 +2056,22 @@ class CodeEdit(QtWidgets.QPlainTextEdit):
         return str(self._first + block)
 
     def _gutter_width(self) -> int:
-        if not self._gutter_on:
+        if self._gutter.isHidden():  # (no line numbers: `gutter` False)
             return 0
         digits = len(str(max(1, self._first + max(1, self.blockCount()) - 1)))
         return 12 + QtGui.QFontMetrics(self.font()).horizontalAdvance("9") * max(2, digits) + 10
 
     @_logged
-    def _fit_gutter(self) -> None:
+    def _fit_gutter(self, *_) -> None:
         self.setViewportMargins(self._gutter_width(), 0, 0, 0)
         self._place_gutter()
+
+    @_logged
+    def _fit_height(self, *_) -> None:
+        """As tall as its lines, from the least to the most of fit_lines (without it: as it is)."""
+        if self._fit is not None:
+            least, most = self._fit
+            self.setFixedHeight(self.height_for(max(least, min(most, self.blockCount()))))
 
     def _place_gutter(self) -> None:
         view = self.viewport().geometry()
@@ -1993,6 +2105,16 @@ class CodeEdit(QtWidgets.QPlainTextEdit):
         if event.type() == QtCore.QEvent.Type.FontChange:
             self._tab_stops()
             self._fit_gutter()
+        if event.type() in (QtCore.QEvent.Type.FontChange, QtCore.QEvent.Type.StyleChange):
+            self._fit_height()
+
+    @_logged
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._colours_due:
+            self._lexed()  # (its colours, before it is first drawn)
+            self._refresh_marks()  # (and the bracket by its cursor, which waited for them)
+        self._fit_height()  # (its margins are the window's stylesheet's once it is shown)
 
     @_logged
     def _block_at(self, y: int):
@@ -2022,8 +2144,8 @@ class CodeEdit(QtWidgets.QPlainTextEdit):
             if block.isVisible() and bottom >= area.top():
                 n = block.blockNumber()
                 p.setPen(QtGui.QColor(t.ink if n == current else t.muted))
-                p.drawText(QtCore.QRect(0, top, right, metrics.height()),
-                           ui._flags(Qt.AlignmentFlag.AlignRight, Qt.AlignmentFlag.AlignVCenter), self._number(n))
+                p.drawText(QtCore.QRect(0, top, right, metrics.height()), ui._flags(*ui._RIGHT),
+                           self._number(n))
                 kind = self._problem_lines.get(n)
                 if kind is not None:
                     p.save()
@@ -2109,17 +2231,12 @@ class CodeEdit(QtWidgets.QPlainTextEdit):
     def setExtraSelections(self, selections) -> None:
         """Selections given from outside are one more layer, after the line layers, and stay when
         the editor redraws its own (set_marks() is the way whose colours follow a theme)."""
-        if not hasattr(self, "_built"):  # (not made yet)
-            super().setExtraSelections(selections)
-            return
         self._built["(given)"] = list(selections)
         self._refresh_marks()
 
     def _refresh_marks(self) -> None:
         """Merge the layers, in their order: the current line, the line layers (diff first), those
         given to setExtraSelections, the matches found, the matching bracket, the problems."""
-        if not hasattr(self, "_built"):
-            return
         t, out = ui.current(), []
         editable = not self.isReadOnly()
         if editable:
@@ -2137,14 +2254,17 @@ class CodeEdit(QtWidgets.QPlainTextEdit):
 
     def _bracket_marks(self, t: ui.Theme) -> list:
         cursor = self.textCursor()
-        if cursor.hasSelection():
-            return []
+        if cursor.hasSelection() or (self._colours_due and not self.isVisible()):
+            return []  # (nobody sees it before the box is shown, and then it is marked: see showEvent)
         block = cursor.block()
         text = block.text()
         col = _py(text, cursor.positionInBlock())
+        if _BRACKET.search(text, max(0, col - 1), col + 1) is None:  # (no bracket by the cursor)
+            return []
+        code = self._brackets(block)
         for at in (col - 1, col):
-            if 0 <= at < len(text) and text[at] in "()[]{}" and self._is_code(block, at):
-                other = self._match_bracket(block, at)
+            if at in code:
+                other = self._match_bracket(block, at, code)
                 if other is None:
                     return []
                 fmt = QtGui.QTextCharFormat()
@@ -2158,63 +2278,60 @@ class CodeEdit(QtWidgets.QPlainTextEdit):
                 return marks
         return []
 
-    def _is_code(self, block, i: int) -> bool:
-        return not any(a <= i < b and role in ("string", "comment", "escape")
-                       for a, b, role in self._role_ranges(block))
+    def _brackets(self, block) -> list[int]:
+        """Where the brackets of a block are that are code (not in a string or a comment), as Python
+        indices.  The colours of a line are read only when it has a bracket."""
+        found = [m.start() for m in _BRACKET.finditer(block.text())]
+        if not found:
+            return found
+        skip = [(a, b) for a, b, role in self._role_ranges(block) if role in ("string", "comment", "escape")]
+        return [i for i in found if not any(a <= i < b for a, b in skip)] if skip else found
 
-    def _match_bracket(self, block, at: int, most: int = 2000):
-        """The bracket that matches the one at `at` of `block`: (its block, its index), or None.
-        Brackets in strings and comments do not count; it looks `most` lines far at most."""
-        text = block.text()
-        mine = text[at]
+    def _match_bracket(self, block, at: int, brackets: list[int], most: int = 2000):
+        """The bracket that matches the one at `at` of `block` (`brackets`: its _brackets): (its
+        block, its index), or None.  Brackets in strings and comments do not count; it looks `most`
+        lines far at most."""
+        mine = block.text()[at]
         forward = mine in "([{"
         other = _PAIRS[mine] if forward else {v: k for k, v in _PAIRS.items()}[mine]
-        depth, first = 0, True
+        depth = 0
+        found = [i for i in brackets if (i >= at if forward else i <= at)]  # (in its own line: from it on)
         for _ in range(most):
             if not block.isValid():
                 return None
+            if found is None:
+                found = self._brackets(block)
             text = block.text()
-            skip = [(a, b) for a, b, role in self._role_ranges(block) if role in ("string", "comment", "escape")]
-            found = [m.start() for m in _BRACKET.finditer(text) if not any(a <= m.start() < b for a, b in skip)]
-            if first:
-                found = [i for i in found if (i >= at if forward else i <= at)]
-            if not forward:
-                found.reverse()
-            for i in found:
+            for i in (found if forward else reversed(found)):
                 if text[i] == mine:
                     depth += 1
                 elif text[i] == other:
                     depth -= 1
                     if depth == 0:
                         return block, i
-            first = False
-            block = block.next() if forward else block.previous()
+            found, block = None, (block.next() if forward else block.previous())
         return None
 
 
 # ---------------------------------------------------------------- a one-line field
-class CodeLine(QtWidgets.QLineEdit):
+class CodeLine(_Completing, QtWidgets.QLineEdit):
     """A one-line field with completions (a command's arguments).  Typing asks the source; Tab takes
     the item selected, or opens the completions (takes the only one), or, with none, goes on to the
     next field as usual.  Enter closes them and goes on as in any field (returnPressed); Esc closes
     them.  No colours, and nothing from the window's stylesheet needed: it works in a panel of
-    another program."""
+    another program, and the completions are drawn in the panel's `theme` (controls._Part's)."""
 
     def __init__(self, source=None, parent=None):
         super().__init__(parent)
         self._completion = _Completion(self, accept_on_enter=False)
         self._completion.source = source
         self._replacing = False
-        self.theme: ui.Theme | None = None  #: what the completions are drawn in (None: ui.current())
+        self.theme: ui.Theme | None = None  #: what the completions are drawn in (None: see set_theme)
         self.textEdited.connect(self._edited)
 
-    def set_source(self, source) -> None:
-        self._completion.source = source
-        self._completion.close()
-
     def set_theme(self, t: ui.Theme | None) -> None:
-        """Draw the completions in theme `t`, not the window's (ui.current()): in a panel of another
-        program, whose colours follow the desktop (controls._Part)."""
+        """Draw the completions in theme `t` (None: in the `theme` of a widget it is in, as a panel's
+        in another program, else the window's).  Not needed in a widget that has a `theme`."""
         self.theme = t
         self.retheme()
 
@@ -2252,11 +2369,11 @@ class CodeLine(QtWidgets.QLineEdit):
         only what is typed already), and Tab moves on."""
         if self.isReadOnly():
             return False
-        got = self._completion.query(True)
+        text, pos = self._completion_text()
+        got = self._completion.query(True, text, pos)
         if got is None:
             return False
         start, items = got
-        text, pos = self._completion_text()
         typed = text[start:pos]
         useful = [i for i in items if _inserted(i) != typed]
         if not useful:
@@ -2264,7 +2381,7 @@ class CodeLine(QtWidgets.QLineEdit):
         if len(items) == 1:
             self._completion.take(items[0], start)
         else:
-            self._completion.show(start, items)
+            self._completion.show(start, items, typed)
         return True
 
     def keyPressEvent(self, event) -> None:
@@ -2283,21 +2400,6 @@ class CodeLine(QtWidgets.QLineEdit):
         if self._completion.is_open() and self.cursorPosition() != at and not event.text():
             self._completion.close()  # (the cursor moved away: Left, Right, Home, End)
 
-    @_logged
-    def focusOutEvent(self, event) -> None:
-        self._completion.close()
-        super().focusOutEvent(event)
-
-    @_logged
-    def mousePressEvent(self, event) -> None:
-        self._completion.close()
-        super().mousePressEvent(event)
-
-    @_logged
-    def hideEvent(self, event) -> None:
-        self._completion.close()
-        super().hideEvent(event)
-
     # -- the host side of _Completion
     def _completion_text(self) -> tuple[str, int]:
         text = self.text()
@@ -2311,36 +2413,20 @@ class CodeLine(QtWidgets.QLineEdit):
             self.setSelection(a, b - a)
             self.insert(new)
             if back:
-                self.setCursorPosition(self.cursorPosition() - len(new[len(new) - back:].encode("utf-16-le")) // 2)
+                tail = new[len(new) - back:]
+                self.setCursorPosition(self.cursorPosition() - _u16(tail, len(tail)))  # (Qt's units)
         finally:
             self._replacing = False
 
-    def _completion_anchor(self, start: int) -> QtCore.QRect:
-        text, pos = self._completion_text()
+    def _completion_anchor(self, typed: str) -> QtCore.QRect:
         cursor = self.cursorRect()
-        x = cursor.left() + cursor.width() // 2 - self.fontMetrics().horizontalAdvance(text[start:pos])
+        x = cursor.left() + cursor.width() // 2 - self.fontMetrics().horizontalAdvance(typed)
         return QtCore.QRect(self.mapToGlobal(QtCore.QPoint(x, 0)), QtCore.QSize(1, self.height()))
 
 
 def retheme_all(root: QtWidgets.QWidget) -> None:
-    """Recolour every code box in `root`, and in the windows it owns (its dialogs), after ui.use()."""
-    windows = [root] + [w for w in QtWidgets.QApplication.topLevelWidgets() if w is not root and _owned(w, root)]
-    seen = set()
-    for window in windows:
-        for kind in (CodeEdit, CodeLine):
-            boxes = window.findChildren(kind)
-            if isinstance(window, kind):
-                boxes = [window, *boxes]
-            for box in boxes:
-                if id(box) not in seen:
-                    seen.add(id(box))
-                    box.retheme()
-
-
-def _owned(widget: QtWidgets.QWidget, root: QtWidgets.QWidget) -> bool:
-    parent = widget.parentWidget()
-    while parent is not None:
-        if parent is root:
-            return True
-        parent = parent.parentWidget()
-    return False
+    """Recolour every code box in `root`, and in the windows it owns (its dialogs, made with it as
+    their parent: findChildren finds what is in them too), after ui.use()."""
+    for kind in (CodeEdit, CodeLine):
+        for box in ([root] if isinstance(root, kind) else []) + list(root.findChildren(kind)):
+            box.retheme()

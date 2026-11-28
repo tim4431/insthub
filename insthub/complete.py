@@ -33,7 +33,7 @@ import logging
 import re
 import sys
 from collections.abc import Callable
-from functools import lru_cache
+from functools import lru_cache, partial
 
 _log = logging.getLogger(__name__)
 
@@ -45,7 +45,9 @@ class Item:
     (a signature, "10 to 24000 MHz", "read-only"); `doc`: what it is; `insert`: the text that
     replaces the typed prefix (default: `text`); `danger`: marked dangerous; `again`: once it is
     in, ask again (a TOML key goes in as "key = ", then its values are offered); `back`: the
-    cursor goes that many characters before the end of what is put in (into the quotes of '""')."""
+    cursor goes that many characters before the end of what is put in (into the quotes of '""');
+    `matched`: where in `text` the letters typed are, as rank() matched them (the popup draws them
+    in bold; two items that differ only there are equal)."""
 
     text: str
     kind: str
@@ -55,6 +57,7 @@ class Item:
     danger: bool = False
     again: bool = False
     back: int = 0
+    matched: tuple[int, ...] = dataclasses.field(default=(), compare=False)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -104,7 +107,20 @@ class TomlContext:
 
 
 Source = Callable[[str, int, bool], "tuple[int, list[Item]] | None"]
-_MAX_ITEMS = 200  #: offered at most (the popup shows a dozen)
+
+
+def _guarded(fn) -> Source:
+    """The source of `fn(text, pos, explicit)`, `pos` brought within the text, that offers nothing
+    if it fails, and says so in the log."""
+
+    def source(text: str, pos: int, explicit: bool = False):
+        try:
+            return fn(text, max(0, min(pos, len(text))), explicit)
+        except Exception:  # noqa: BLE001 - a completion that fails must never break the editor
+            _log.exception("completion failed")
+            return None
+
+    return source
 
 
 # ---------------------------------------------------------------- ranking
@@ -121,28 +137,30 @@ def rank(prefix: str, items) -> list[Item]:
     letter must start a word of the item (or its start), and runs of letters together, the
     same case and starts of words count; then the shorter.  What insthub knows of the devices
     (and keys, values) comes before Python's names, and of two that match as well, the buffer's
-    before Python's own.  One item per text; dunder names only for a prefix that starts with "_"."""
+    before Python's own.  One item per text; dunder names only for a prefix that starts with "_".
+    Each item says where the prefix's letters are in its text (`matched`)."""
     dunders = prefix.startswith("_")
-    best: dict[str, tuple[int, Item]] = {}
+    best: dict[str, tuple[int, tuple, Item]] = {}
     for item in items:
         text = item.text
         if not dunders and len(text) > 4 and text.startswith("__") and text.endswith("__"):
             continue
-        score = _score(prefix, text)
-        if score is None:
+        found = _score(prefix, text)
+        if found is None:
             continue
         kept = best.get(text)
-        if kept is None or _KINDS.get(item.kind, 99) < _KINDS.get(kept[1].kind, 99):
-            best[text] = (score, item)
+        if kept is None or _KINDS.get(item.kind, 99) < _KINDS.get(kept[2].kind, 99):
+            best[text] = (*found, item)
     if prefix:
         def order(entry):
-            score, item = entry
+            score, _, item = entry
             return _group(item.kind) > 0, -score, _group(item.kind), len(item.text), item.text.lower()
     else:  # (by name, a value after the names, as `channel=` before 'VPP')
         def order(entry):
-            item = entry[1]
+            item = entry[2]
             return _group(item.kind), item.kind == "value", item.text.startswith("_"), item.text.lower().strip("'\"")
-    return [item for _, item in sorted(best.values(), key=order)]
+    return [dataclasses.replace(item, matched=matched) if matched else item
+            for _, matched, item in sorted(best.values(), key=order)]
 
 
 def _group(kind: str) -> int:
@@ -164,10 +182,11 @@ def _starts(label: str) -> tuple[int, ...]:
     return tuple(found)
 
 
-def _score(prefix: str, label: str) -> int | None:
-    """How well a label matches a prefix (higher is better), or None if it does not."""
+def _score(prefix: str, label: str) -> tuple[int, tuple[int, ...]] | None:
+    """How well a label matches a prefix (higher is better), and where in the label the prefix's
+    letters are; None if it does not match."""
     if not prefix:
-        return 0
+        return 0, ()
     if len(prefix) > len(label):
         return None
     low, typed = label.lower(), prefix.lower()
@@ -178,7 +197,7 @@ def _score(prefix: str, label: str) -> int | None:
     for first in starts:
         if low[first] != typed[0]:
             continue
-        score, at = (4 if first == 0 else 2) + 1 + (label[first] == prefix[0]), first
+        score, at, hits = (4 if first == 0 else 2) + 1 + (label[first] == prefix[0]), first, [first]
         for j in range(1, len(typed)):
             ch = typed[j]
             if at + 1 < len(low) and low[at + 1] == ch:  # the next letter: a run
@@ -192,17 +211,18 @@ def _score(prefix: str, label: str) -> int | None:
                         score = None
                         break
                 at = k
+            hits.append(at)
             score += gain + 1 + (label[at] == prefix[j])
-        if score is not None and (best is None or score > best):
-            best = score
-    if best is not None and low == typed:
-        best += 3
-    return best
+        if score is not None and (best is None or score > best[0]):
+            best = score, hits
+    if best is None:
+        return None
+    return best[0] + 3 * (low == typed), tuple(best[1])
 
 
 def _offer(start: int, prefix: str, items, explicit: bool):
     """(start, the items ranked), or None if there are none, or (unless asked) only the very word typed."""
-    ranked = rank(prefix, items)[:_MAX_ITEMS]
+    ranked = rank(prefix, items)
     if not ranked or (not explicit and all((i.insert if i.insert is not None else i.text) == prefix for i in ranked)):
         return None
     return start, ranked
@@ -282,8 +302,8 @@ def _detailed(found, values: dict, shown: int = 30):
     if found is None:
         return None
     start, items = found
-    return start, [_object_item(i.text, values[i.text], i.kind) if n < shown and not i.detail and i.text in values
-                   else i for n, i in enumerate(items)]
+    return start, [dataclasses.replace(_object_item(i.text, values[i.text], i.kind), matched=i.matched)
+                   if n < shown and not i.detail and i.text in values else i for n, i in enumerate(items)]
 
 
 @lru_cache(maxsize=1)
@@ -450,6 +470,30 @@ def _param_detail(param: _Param, meta: dict | None) -> str:
     return ", ".join(p for p in parts if p)
 
 
+def _by_position(params) -> list[_Param]:
+    """The parameters that may be given by position, in their order."""
+    return [p for p in params if p.kind in ("positional", "any")]
+
+
+def _param_items(params, meta: dict, positional: int, named: set, value_text: Callable) -> list[Item]:
+    """What a call's next argument may be, `positional` arguments given by position and those
+    `named` by name: each parameter not given yet, as `name=` (its values offered once it is in),
+    then the values of the next one by position, as `value_text(value)` writes them."""
+    by_position = _by_position(params)
+    free = [p for p in params if p.kind in ("any", "keyword") and p.name not in named and p not in by_position[:positional]]
+    items = [Item(f"{p.name}=", "param", _param_detail(p, meta.get(p.name)), "", again=bool(_values(p, meta.get(p.name))))
+             for p in free]
+    if positional < len(by_position) and by_position[positional].name not in named:
+        nxt = by_position[positional]
+        items += [Item(value_text(v), "value", nxt.name) for v in _values(nxt, meta.get(nxt.name))]
+    return items
+
+
+def _command_params(command: dict) -> tuple[tuple[_Param, ...], dict]:
+    """The parameters of a command (its describe()), and their metadata (name -> meta)."""
+    return _parsed_signature(command.get("signature") or "()"), command.get("params") or {}
+
+
 # ---------------------------------------------------------------- Python: where the cursor is
 _PY_MARK = re.compile(r"#|'''|\"\"\"|['\"]|[()\[\]{},]")
 _PY_END = {q: re.compile(r"\\.|" + re.escape(q) + ("" if len(q) == 3 else r"|\n"), re.DOTALL) for q in ("'", '"', "'''", '"""')}
@@ -474,32 +518,54 @@ class _Spot:
 
 
 def _spot(text: str, pos: int, floor: int = 0) -> _Spot:
-    stack, i = [], floor
+    if floor:  # (the code of an f-string's {...}: read from where it starts)
+        stack, i, found = [], floor, None
+    else:  # (read from the start of the cursor's line, with what is open there: see _at_line)
+        i = text.rfind("\n", 0, pos) + 1
+        stack, found = _at_line(text, i)
+        if found is not None:  # (a string over lines)
+            end = _string_end(text, i, found[0], pos)
+            if end is not None:
+                i, found = end, None
+    if found is None:
+        found = _scan(text, i, stack, pos, floor)
+    if found is None:
+        return _Spot("code", _fresh(text, stack, pos), floor=floor)
+    if found == "#":
+        return _Spot("comment", stack, floor=floor)
+    quote, letters, at = found
+    spot = _Spot("string", stack, letters, at + len(quote), quote, text[letters:at].lower(), floor)
+    if "f" in spot.prefix or "t" in spot.prefix:
+        field = _field(text, spot.body, pos)
+        if field is not None:
+            return _spot(text, pos, field)
+    return spot
+
+
+def _scan(text: str, i: int, stack: list, end: int, floor: int):
+    """Read code from i to `end`, `stack` the brackets open at i (it is changed as they open and
+    close): what `end` is in, None (code), "#" (a comment), or the string open there (its quote,
+    where its prefix starts, where its quote starts)."""
     while True:
-        m = _PY_MARK.search(text, i, pos)
+        m = _PY_MARK.search(text, i, end)
         if m is None:
-            break
+            return None
         mark, at = m.group(), m.start()
         if mark == "#":
-            end = text.find("\n", at, pos)
-            if end < 0:
-                return _Spot("comment", stack, floor=floor)
-            i = end + 1
+            close = text.find("\n", at, end)
+            if close < 0:
+                return "#"
+            i = close + 1
         elif mark[0] in "'\"":
-            letters = at
-            while letters > floor and at - letters < 3 and text[letters - 1] in _STRING_PREFIX:
-                letters -= 1
-            if letters > floor and (text[letters - 1].isalnum() or text[letters - 1] == "_"):
-                letters = at  # (the end of a name)
-            end = _string_end(text, m.end(), mark, pos)
-            if end is None:
-                spot = _Spot("string", stack, letters, m.end(), mark, text[letters:at].lower(), floor)
-                if "f" in spot.prefix or "t" in spot.prefix:
-                    field = _field(text, m.end(), pos)
-                    if field is not None:
-                        return _spot(text, pos, field)
-                return spot
-            i = end
+            close = _string_end(text, m.end(), mark, end)
+            if close is None:
+                letters = at
+                while letters > floor and at - letters < 3 and text[letters - 1] in _STRING_PREFIX:
+                    letters -= 1
+                if letters > floor and (text[letters - 1].isalnum() or text[letters - 1] == "_"):
+                    letters = at  # (the end of a name)
+                return mark, letters, at
+            i = close
         elif mark in "([{":
             stack.append([mark, at, -1])
             i = at + 1
@@ -511,7 +577,23 @@ def _spot(text: str, pos: int, floor: int = 0) -> _Spot:
             if stack:
                 stack[-1][2] = at
             i = at + 1
-    return _Spot("code", _fresh(text, stack, pos), floor=floor)
+
+
+#: (the text before a line, what _scan found open where it starts: the brackets, and the string or None)
+_line_start: tuple = ("", [], None)
+
+
+def _at_line(text: str, start: int) -> tuple[list, tuple | None]:
+    """The brackets and the string (or None) open at `start`, where a line starts, as _scan reads
+    them from the text's start.  They are kept for the last line asked about, by the text before
+    it, which stays the same while that line is typed: a key then reads only its own line."""
+    global _line_start
+    before, stack, found = _line_start
+    if len(before) != start or not text.startswith(before):
+        stack = []
+        found = _scan(text, 0, stack, start, 0)  # (never in a comment: it ends where its line does)
+        _line_start = text[:start], stack, found
+    return [list(b) for b in stack], found
 
 
 def _fresh(text: str, stack: list, pos: int) -> list:
@@ -679,14 +761,147 @@ def _named_after(text: str, pos: int) -> set[str]:
 # ---------------------------------------------------------------- Python: what the buffer says
 @dataclasses.dataclass
 class _Buffer:
-    """What a buffer says (with the line being typed cut, see recipes._View): its _View (None:
-    it cannot be read), its names, the modules its imports name (name -> module), and the
-    attribute names it uses."""
+    """What a buffer says (with the line being typed cut, see _View): its _View (None: it cannot
+    be read), its names, the modules its imports name (name -> module), and the attribute names
+    it uses."""
 
     view: object
     names: list
     imports: dict
     attributes: set
+
+
+class _View:
+    """An editor's buffer of a recipes file, read as check() reads a file (recipes.Names: `names`,
+    of its tree), once made into Python if it is half typed (_repaired); and its lines, for the
+    function that holds a line."""
+
+    def __init__(self, names, lines: list[str]):
+        self.names, self.tree, self.lines = names, names.tree, lines
+
+    @classmethod
+    def of(cls, source: str, line: int, path=None) -> _View | None:
+        """The buffer `source`, typed at line `line` (1-based), read as _repaired() says (None:
+        nothing can be read).  `path`: the file it is, so that a device a recipes file beside it
+        names is found too."""
+        from . import recipes
+
+        tree = _repaired(source, line)
+        if tree is None:
+            return None
+        try:
+            return cls(recipes.Names(tree, path), source.split("\n"))
+        except Exception:  # noqa: BLE001 - code insthub cannot follow (as recipes' _parse): nothing to say
+            return None
+
+    def function(self, line: int):
+        """The function that holds line `line`: a top-level one, or a method of a top-level class.
+        An indented line after its end and before the next statement is its too (being typed, or
+        cut by _repaired)."""
+        import ast
+
+        text = self.lines[line - 1] if 0 < line <= len(self.lines) else ""
+        indented = not text.strip() or text[:1].isspace()
+        node = _holder(self.tree.body, line, indented)
+        if isinstance(node, ast.ClassDef):
+            node = _holder(node.body, line, indented)
+        return node if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
+
+    def bindings(self, line: int) -> dict[str, str]:
+        """The variables that are a device where line `line` is, as check() reads them: name -> the
+        device's name, for the function that holds the line (its own, and the top level's it does
+        not shadow), or the top level."""
+        return self.names.bindings(self.function(line))
+
+    def device_of(self, node, line: int) -> str | None:
+        """The device an expression at line `line` is (insthub.device("synth"), a name bound to one,
+        dev.with_timeout(1)), or None."""
+        return self.names.device_of(node, self.function(line))
+
+
+def _holder(body: list, line: int, indented: bool):
+    """The statement of `body` that holds line `line`: the last that starts at or before it, if
+    the line is in it, or (`indented`) after it and before the next statement."""
+    found = None
+    starts = [min([d.lineno for d in getattr(node, "decorator_list", ())] + [node.lineno]) for node in body]
+    for node, start, after in zip(body, starts, [*starts[1:], float("inf")][:len(body)], strict=True):
+        if start > line:
+            break
+        found = node if line <= node.end_lineno or (indented and line < after) else None
+    return found
+
+
+def _repaired(source: str, line: int):
+    """The tree of `source`; else of it made into Python as an editor's half-typed buffer may need:
+    line `line` cut (its statement made `pass`, so that its block stays one), and from the line
+    above where a bracket it leaves open was opened; else without that line; else without every
+    top-level statement that is still not Python.  Lines keep their numbers.  None: none parses."""
+    tree, error = _parsed(source)
+    lines = source.split("\n")
+    if tree is not None or not 1 <= line <= len(lines):
+        return tree
+
+    def cut(first: int) -> list[str]:  # lines first..line as one `pass`
+        text = lines[first - 1]
+        return [*lines[:first - 1], text[:len(text) - len(text.lstrip())] + "pass", *[""] * (line - first),
+                *lines[line:]]
+
+    last = cut(line)
+    tree, error = _parsed("\n".join(last))
+    at = error.lineno if tree is None and error is not None and error.lineno else line
+    if at < line and not any(map(_starts_statement, lines[at:line])):  # a call over several lines, say
+        above = cut(at)
+        tree, _ = _parsed("\n".join(above))
+        last = last if tree is None else above
+    if tree is None:
+        tree, _ = _parsed("\n".join([*lines[:line - 1], "", *lines[line:]]))
+    if tree is None:
+        tree, _ = _parsed("\n".join(_python_only(last)))
+    return tree
+
+
+def _parsed(source: str):
+    """(its tree, or why it is not Python: None if that is not a SyntaxError)."""
+    import ast
+    import warnings
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # (a SyntaxWarning, as for "\d", is for when it runs)
+            return ast.parse(source), None
+    except SyntaxError as e:
+        return None, e
+    except (ValueError, MemoryError, RecursionError):
+        return None, None
+
+
+def _python_only(lines: list[str]) -> list[str]:
+    """The lines of a module, each top-level statement that is not Python alone made blank from
+    the line where it stops being Python (its lines above stay, as far as they parse)."""
+    starts = [i for i, text in enumerate(lines) if _starts_statement(text)]
+    # (a decorator's line and its def are one statement)
+    starts = [i for n, i in enumerate(starts) if n == 0 or not lines[starts[n - 1]].startswith("@")]
+    out = list(lines)
+    for begin, end in zip([0, *starts], [*starts, len(lines)], strict=True):
+        tree, error = _parsed("\n".join(lines[begin:end]))
+        if tree is not None:
+            continue
+        out[begin:end] = [""] * (end - begin)
+        at = error.lineno if error is not None and error.lineno else 0  # (in the statement)
+        if 1 < at <= end - begin:
+            text = lines[begin + at - 1]
+            above = lines[begin:begin + at - 1]
+            for head in ([*above, text[:len(text) - len(text.lstrip())] + "pass"], [*above, ""]):
+                if _parsed("\n".join(head))[0] is not None:
+                    out[begin:begin + at] = head
+                    break
+    return out
+
+
+def _starts_statement(text: str) -> bool:
+    """Whether a line starts a top-level statement (a guess, for a buffer that is not Python)."""
+    return text[:1] not in ("", " ", "\t", "#", ")", "]", "}") and \
+        not text.startswith(("else", "elif", "except", "finally"))
 
 
 #: The words of code (the group): strings and comments are matched, so that their words are not.
@@ -700,12 +915,10 @@ def _read_buffer(text: str, line: int, path) -> _Buffer:
     defines with its parameters and doc, what its imports name."""
     import ast
 
-    from . import recipes
-
-    view = recipes._View.of(text, line, path)
+    view = _View.of(text, line, path)
     attributes = set(_ATTRIBUTE.findall(text))
     names, imports = {}, {}
-    for node in [] if view is None else recipes._statements(view.tree):
+    for node in [] if view is None else view.names.statements():
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             names[node.name] = Item(node.name, "function", _parameters(node.args), _first_line(ast.get_docstring(node)))
         elif isinstance(node, ast.ClassDef):
@@ -761,7 +974,7 @@ def _imported(module: str, name: str) -> Item | None:
 # ---------------------------------------------------------------- Python: the source
 def python_source(ctx: PyContext | None = None) -> Source:
     """The completions of a recipe's editor (see the module's docstring)."""
-    return _Python(ctx or PyContext()).source
+    return _guarded(_Python(ctx or PyContext()).complete)
 
 
 _DEFINING = re.compile(r"[ \t]*(?:async[ \t]+)?(?:def|class)[ \t]+\w*$|.*\bas[ \t]+\w*$")
@@ -776,19 +989,14 @@ _NEXT_CODE = re.compile(r"(?:[ \t]*\n)*([ \t]*)\S")  #: the indent of the next l
 _NAMED = {"call": ("commands", "command"), "future": ("commands", "command"), "get": ("properties", "prop"),
           "set": ("properties", "prop"), "subscribe": ("streams", "stream"), "latest": ("streams", "stream"),
           "task": ("tasks", "name")}
+#: (a buffer, its line being typed cut; that line; its file) -> what it says (_Buffer): the last 4 read, for
+#: every source, so that a source made again for the same buffer (a new PyContext) does not read it again
+_BUFFERS: dict = {}
 
 
 class _Python:
     def __init__(self, ctx: PyContext):
         self.ctx = ctx
-        self._cache: dict = {}
-
-    def source(self, text: str, pos: int, explicit: bool = False):
-        try:
-            return self.complete(text, max(0, min(pos, len(text))), explicit)
-        except Exception:  # noqa: BLE001 - a completion that fails must never break the editor
-            _log.exception("completion failed")
-            return None
 
     # ------------------------------------------------ the buffer
     def buffer(self, text: str, pos: int) -> tuple[_Buffer, int]:
@@ -805,13 +1013,13 @@ class _Python:
         opens = _COMMENT_END.sub("", typed).rstrip().endswith(":") and below is not None \
             and len(below.group(1).expandtabs(8)) > len(lead.expandtabs(8))
         cut = text[:start] + lead + ("if 1:" if opens else "pass") + text[end:]
-        key = (cut, line)
-        found = self._cache.get(key)
+        key = (cut, line, self.ctx.path)
+        found = _BUFFERS.get(key)
         if found is None:
             found = _read_buffer(cut, line, self.ctx.path)
-            if len(self._cache) >= 4:
-                self._cache.pop(next(iter(self._cache)))
-            self._cache[key] = found
+            if len(_BUFFERS) >= 4:
+                _BUFFERS.pop(next(iter(_BUFFERS)))
+            _BUFFERS[key] = found
         return found, line
 
     def bindings(self, buffer: _Buffer, line: int) -> dict[str, str]:
@@ -831,13 +1039,13 @@ class _Python:
         return None
 
     def is_device_function(self, node, buffer: _Buffer) -> bool:
-        import ast
+        """Whether `node` (what a call calls) is insthub's device(), as recipes.is_device_function()
+        says: `insthub.device` is, also in a buffer that does not import insthub or cannot be read."""
+        from . import recipes
 
-        module = getattr(buffer.view, "module", None)
-        insthub = {"insthub", *(module.insthub if module else ())}
-        if isinstance(node, ast.Attribute):
-            return node.attr == "device" and isinstance(node.value, ast.Name) and node.value.id in insthub
-        return isinstance(node, ast.Name) and node.id in (module.device_funcs if module else ())
+        names = getattr(buffer.view, "names", None)
+        return recipes.is_device_function(node, {"insthub", *(names.insthub if names else ())},
+                                          names.device_funcs if names else ())
 
     def described(self, device: str) -> dict:
         return self.ctx.devices.get(device) or {}
@@ -881,8 +1089,8 @@ class _Python:
         ("command", name, command), ("module", module), or None."""
         import ast
 
-        module = getattr(buffer.view, "module", None)
-        if isinstance(node, ast.Name) and node.id in {"insthub", *(module.insthub if module else ())} and \
+        names = getattr(buffer.view, "names", None)
+        if isinstance(node, ast.Name) and node.id in {"insthub", *(names.insthub if names else ())} and \
                 buffer.imports.get(node.id, "insthub") == "insthub":
             return ("insthub",)
         device = self.device_of(node, buffer, line)
@@ -995,8 +1203,8 @@ class _Python:
         return _offer(ws, word, items, explicit)
 
     def callee(self, text: str, opened: int, floor: int, buffer: _Buffer, line: int):
-        """What is called at the bracket at `opened`: (its parameters, their metadata (name -> meta),
-        what it is) or None."""
+        """What is called at the bracket at `opened`: (its parameters (None: they cannot be read),
+        their metadata (name -> meta), what it is) or None."""
         import ast
         import builtins
         import types
@@ -1022,16 +1230,15 @@ class _Python:
                 commands = self.described(owner).get("commands") or {}
                 props = self.described(owner).get("properties") or {}
                 if node.attr in commands:
-                    c = commands[node.attr]
-                    return _parsed_signature(c.get("signature") or "()"), c.get("params") or {}, ("command", owner)
+                    return *_command_params(commands[node.attr]), ("command", owner)
                 if node.attr in Bus.SHORTCUTS and node.attr not in props:
                     return _python_params(vars(Bus)[node.attr], True), {}, ("bus", owner, node.attr)
                 return None
             if target and target[0] == "bus" and callable(vars(Bus).get(node.attr)):
                 return _python_params(vars(Bus)[node.attr], True), {}, ("bus", target[1], node.attr)
             if target and target[0] == "command" and node.attr in vars(RemoteMethod):
-                c = self.described(target[1]).get("commands", {}).get(target[2], {})
-                return _parsed_signature(c.get("signature") or "()"), c.get("params") or {}, ("command", target[1])
+                command = self.described(target[1]).get("commands", {}).get(target[2], {})
+                return *_command_params(command), ("command", target[1])
             if target and target[0] in ("insthub", "module"):
                 where = vars(sys.modules["insthub"]) if target[0] == "insthub" else vars(target[1])
                 value = where.get(node.attr)
@@ -1044,23 +1251,19 @@ class _Python:
             if node.id == "recipe" and buffer.imports.get("recipe", "insthub.recipes.recipe") == \
                     "insthub.recipes.recipe":
                 return _decorator("recipe")
-            from . import recipes
-
             defined = None if buffer.view is None else \
-                next((n for n in recipes._statements(buffer.view.tree)
+                next((n for n in buffer.view.names.statements()
                       if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == node.id), None)
             if defined is not None:
                 return _parsed_signature(f"({ast.unparse(defined.args)})"), {}, ("function",)
             if node.id in vars(builtins) and not _defines(buffer, node.id):
-                params = _python_params(vars(builtins)[node.id])
-                return None if params is None else (params, {}, ("function",))
+                return _python_params(vars(builtins)[node.id]), {}, ("function",)
             imported = buffer.imports.get(node.id)
             if imported and "." in imported:
                 module, _, name = imported.rpartition(".")
                 value = vars(sys.modules[module]).get(name) if module in sys.modules else None
                 if callable(value) and not isinstance(value, types.ModuleType):
-                    params = _python_params(value)
-                    return None if params is None else (params, {}, ("function",))
+                    return _python_params(value), {}, ("function",)
         return None
 
     def in_call(self, text, pos, ws, word, spot, buffer, line, explicit):
@@ -1090,15 +1293,7 @@ class _Python:
             return None
         positional, named = _given(_split_arguments(text[opened + 1:begin]))
         named |= _named_after(text, pos)
-        free = [p for p in params if p.kind in ("any", "keyword") and p.name not in named]
-        by_position = [p for p in params if p.kind in ("positional", "any")]
-        free = [p for p in free if p not in by_position[:positional]]
-        items = [Item(f"{p.name}=", "param", _param_detail(p, meta.get(p.name)), "",
-                      again=bool(_values(p, meta.get(p.name)))) for p in free]
-        nxt = by_position[positional] if positional < len(by_position) and \
-            by_position[positional].name not in named else None
-        if nxt is not None:  # (its values, by position)
-            items += [Item(repr(v), "value", f"{nxt.name}", "") for v in _values(nxt, meta.get(nxt.name))]
+        items = _param_items(params, meta, positional, named, repr)
         return _offer(ws, word, [*items, *self.names(buffer, line)], explicit)
 
     def in_string(self, text, pos, spot, buffer, line, explicit):
@@ -1120,7 +1315,7 @@ class _Python:
         if found is None or found[0] is None:
             return None
         params, meta, what = found
-        by_position = [p for p in params if p.kind in ("positional", "any")]
+        by_position = _by_position(params)
         param = next((p for p in params if p.name == name), None) if name else \
             by_position[positional] if positional < len(by_position) else None
         if param is None:
@@ -1198,7 +1393,6 @@ def _problem(text: str, line: int, col: int, end: int | None, message: str, seve
 
 
 # ---------------------------------------------------------------- TOML: where the cursor is
-_BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 _KEY_PART = re.compile(r"[ \t]*(?:([A-Za-z0-9_-]+)|\"((?:[^\"\\\n]|\\.)*)\"|'([^'\n]*)')[ \t]*")
 
 
@@ -1241,7 +1435,7 @@ def _toml_lines(text: str) -> list[_TomlLine]:
         end = len(text) if end < 0 else end
         if open_value is not None:
             owner, depth, quote = open_value
-            depth, quote, _ = _toml_value_scan(text, start, end, depth, quote)
+            depth, quote = _toml_value_scan(text, start, end, depth, quote)
             lines.append(_TomlLine(start, end, "more", table, lines[owner].key, owner=owner))
             open_value = (owner, depth, quote) if depth > 0 or quote else None
         else:
@@ -1261,7 +1455,7 @@ def _toml_lines(text: str) -> list[_TomlLine]:
                 line = _TomlLine(start, end, "key", table, key, equals + 1 if equals >= 0 else -1)
                 lines.append(line)
                 if equals >= 0:
-                    depth, quote, _ = _toml_value_scan(text, equals + 1, end, 0, None)
+                    depth, quote = _toml_value_scan(text, equals + 1, end, 0, None)
                     if depth > 0 or quote:
                         open_value = (len(lines) - 1, depth, quote)
         start = end + 1
@@ -1269,22 +1463,16 @@ def _toml_lines(text: str) -> list[_TomlLine]:
 
 
 def _toml_value_scan(text: str, i: int, end: int, depth: int, quote: str | None):
-    """Read a value from i to end: (bracket depth, the quote of a string still open, where a
-    comment starts or -1)."""
+    """Read a value from i to end (within a line), `depth` brackets and the string of `quote`
+    open at i: (the bracket depth, the quote of a string still open) at the end, or where a
+    comment starts."""
     while i < end:
         if quote:
-            if quote[0] == '"' and text[i] == "\\":
-                i += 2
-                continue
-            if text.startswith(quote, i):
-                i += len(quote)
-                quote = None
-                continue
-            i += 1
+            i, quote = _toml_string_end(text, i, end, quote)
             continue
         ch = text[i]
         if ch == "#":
-            return depth, None, i
+            return depth, None
         if ch in "\"'":
             quote = ch * 3 if text.startswith(ch * 3, i) else ch
             i += len(quote)
@@ -1296,7 +1484,23 @@ def _toml_value_scan(text: str, i: int, end: int, depth: int, quote: str | None)
         i += 1
     if quote and len(quote) == 1:
         quote = None  # (a string of one quote ends with its line)
-    return depth, quote, -1
+    return depth, quote
+
+
+def _toml_string_end(text: str, i: int, end: int, quote: str) -> tuple[int, str | None]:
+    """Read the text of a string of `quote` from i: (where it ends, after its quote, and None),
+    else (where the reading stopped, `quote`) if it is still open at `end`.  A string of one
+    quote ends at a line's end."""
+    while i < end:
+        if quote[0] == '"' and text[i] == "\\":
+            i += 2
+        elif text.startswith(quote, i):
+            return i + len(quote), None
+        elif text[i] == "\n" and len(quote) == 1:
+            return i + 1, None
+        else:
+            i += 1
+    return i, quote
 
 
 @dataclasses.dataclass
@@ -1313,21 +1517,14 @@ class _Inline:
 
 def _inline(text: str, i: int, pos: int) -> _Inline:
     """Read a value from i to pos (within a line, or a value over lines)."""
+    from . import tomlfile
+
     quote, body, stack, at_key, key = None, 0, [], False, None
     while i < pos:
-        ch = text[i]
         if quote:
-            if quote[0] == '"' and ch == "\\":
-                i += 2
-                continue
-            if text.startswith(quote, i):
-                i += len(quote)
-                quote = None
-                continue
-            if ch == "\n" and len(quote) == 1:
-                quote = None
-            i += 1
+            i, quote = _toml_string_end(text, i, pos, quote)
             continue
+        ch = text[i]
         if ch == "#":
             nl = text.find("\n", i, pos)
             if nl < 0:
@@ -1352,7 +1549,7 @@ def _inline(text: str, i: int, pos: int) -> _Inline:
         elif ch == "=" and stack and stack[-1][0] == "{":
             at_key = False
         elif at_key and (ch.isalnum() or ch in "_-"):
-            m = _BARE_KEY.match(text, i, pos)
+            m = tomlfile._BARE.match(text, i, pos)
             key = m.group()
             if m.end() >= pos:
                 break
@@ -1392,20 +1589,13 @@ _SERVER_DOCS = {"name": ("text in quotes", "how clients find the server (default
 
 def toml_source(ctx: TomlContext | None = None) -> Source:
     """The completions of a TOML editor (see the module's docstring and TomlContext)."""
-    return _Toml(ctx or TomlContext()).source
+    return _guarded(_Toml(ctx or TomlContext()).complete)
 
 
 class _Toml:
     def __init__(self, ctx: TomlContext):
         self.ctx = ctx
         self._args: dict = {}
-
-    def source(self, text: str, pos: int, explicit: bool = False):
-        try:
-            return self.complete(text, max(0, min(pos, len(text))), explicit)
-        except Exception:  # noqa: BLE001 - a completion that fails must never break the editor
-            _log.exception("completion failed")
-            return None
 
     def fixed(self) -> tuple | None:
         """The table of a buffer of one table's keys (ctx.table), as a key path."""
@@ -1504,6 +1694,8 @@ class _Toml:
 
     def headers(self, text, pos, typed, lines, n, explicit):
         """After `[` on line `n`: the tables the file may have (not that line's own, half typed)."""
+        from . import tomlfile
+
         tables = {line.table for i, line in enumerate(lines) if line.kind == "header" and i != n}
         if self.ctx.kind == "devices":
             items = [Item(t, "table", "", doc) for t, doc in (("devices", "devices on other computers: name = address"),
@@ -1514,7 +1706,7 @@ class _Toml:
             items.append(Item("devices.", "table", "a device", "[devices.NAME]: a device of the server, by its name",
                               again=True))
             for table in sorted(t for t in tables if len(t) == 2 and t[0] == "devices"):  # (its keys in a table)
-                items += [Item(f"devices.{_key_text(table[1])}.{part}", "table", "", _KEY_DOCS[part])
+                items += [Item(f"devices.{tomlfile.key(table[1])}.{part}", "table", "", _KEY_DOCS.get(part, ""))
                           for part in ("kwargs", "meta", "poll") if (*table, part) not in tables]
         typed = typed.strip()
         return _offer(pos - len(typed), typed, items, explicit)
@@ -1527,12 +1719,11 @@ class _Toml:
         if self.ctx.kind == "devices":
             if table != ("devices",):
                 return []
-            return [Item(name, "key", "", "", insert=f"{_key_text(name)} = ", again=True)
-                    for name in self.ctx.devices if name not in present]
+            return [_key_item(name) for name in self.ctx.devices if name not in present]
         if table in (("devices",), ("servers",)):  # (a server file's devices are [devices.NAME] tables)
             return []
         if table == ("server",):
-            return [Item(k, "key", what, doc, insert=f"{k} = ", again=True) for k, (what, doc) in _SERVER_DOCS.items()
+            return [_key_item(k, what, doc) for k, (what, doc) in _SERVER_DOCS.items()
                     if k in config._SERVER_KEYS and k not in present]
         if len(table) == 2 and table[0] == "devices":
             return self.device_keys(text, table, lines, present, typed)
@@ -1542,26 +1733,25 @@ class _Toml:
 
     def device_keys(self, text, table, lines, present, typed) -> list[Item]:
         """The keys of a [devices.NAME]: insthub's own, then its constructor's arguments."""
-        from . import config
+        from . import config, tomlfile
 
         skip = set(self.ctx.skip)
-        items = [Item(k, "key", rule.kind.what, _KEY_DOCS.get(k, "") + (" (for a class insthub wraps, not a Device "
-                                                                          "subclass)" if rule.wrap else ""),
-                      insert=f"{k} = ", again=True)
+        items = [_key_item(k, rule.kind.what, _KEY_DOCS.get(k, "") + (" (for a class insthub wraps, not a Device "
+                                                                        "subclass)" if rule.wrap else ""))
                  for k, rule in config._RESERVED.items() if k not in present and k not in skip]
         driver = self.driver(table, text, lines)
         cls = driver.rpartition(":")[2] or "the driver"
         for name, default, _ in self.args(driver):
-            what = "required" if default is None else f"default {default}"
+            what = _default_text(default)
             doc = f"an argument of {cls}"
-            under = f"kwargs.{_key_text(name)}"
+            under = f"kwargs.{tomlfile.key(name)}"
             if {name, f"kwargs.{name}"} & present:  # (given, either way)
                 continue
             if name not in config._RESERVED and name not in skip:
-                items.append(Item(name, "key", what, doc, insert=f"{_key_text(name)} = ", again=True))
+                items.append(_key_item(name, what, doc))
             if (name in config._RESERVED or typed.startswith("kwargs.")) and under not in skip:
-                items.append(Item(under, "key", what, doc + " (under kwargs: one of insthub's keys is named so)"
-                                  if name in config._RESERVED else doc, insert=f"{under} = ", again=True))
+                items.append(_key_item(under, what, doc + " (under kwargs: one of insthub's keys is named so)"
+                                       if name in config._RESERVED else doc, written=under))
         return items
 
     def sub_keys(self, text, table, lines, present, skip: int = -1) -> list[Item]:
@@ -1570,12 +1760,10 @@ class _Toml:
         if part == "kwargs":
             driver = self.driver(table[:2], text, lines)
             given = self.present(table[:2], lines, skip, text)  # (by the device's own table: given already)
-            return [Item(name, "key", "required" if default is None else f"default {default}", "",
-                         insert=f"{_key_text(name)} = ", again=True)
-                    for name, default, _ in self.args(driver)
+            return [_key_item(name, _default_text(default)) for name, default, _ in self.args(driver)
                     if name not in present and not {name, f"kwargs.{name}"} & given]
         if part in ("meta", "poll"):
-            return [Item(name, kind, "", "", insert=f"{_key_text(name)} = ", again=part == "meta")
+            return [_key_item(name, kind=kind, again=part == "meta")
                     for name, kind in self.names(table[:2]) if name not in present]
         return []
 
@@ -1625,13 +1813,13 @@ class _Toml:
     def device_value(self, text, key, table, state, first, lines) -> list[Item]:
         """What the value of a key of a [devices.NAME] may be, at the value's start (`first`) or in
         its brackets (`state`)."""
-        from . import config
+        from . import config, tomlfile
         from .device import META_KEYS
 
         rule = config._RESERVED.get(key[0]) if len(key) == 1 else None
         if first:
             if key == ("driver",):
-                return [Item(d, "value", "", doc, insert=_toml_string(d)) for d, doc in self.ctx.drivers]
+                return [Item(d, "value", "", doc, insert=tomlfile.value(d)) for d, doc in self.ctx.drivers]
             if rule is not None and rule.kind is config._BOOL:
                 return _bools()
             if rule is not None and rule.kind is config._TEXT:
@@ -1651,18 +1839,16 @@ class _Toml:
             return []
         top = state.stack[-1] if state.stack else None
         if key == ("dangerous",) and top and top[0] == "[" and len(state.stack) == 1:
-            return [Item(_toml_string(n), kind) for n, kind in self.names(table)]
+            return [Item(tomlfile.value(n), kind) for n, kind in self.names(table)]
         if top and top[0] == "{" and state.at_key:
             depth = len(state.stack) + (len(key) - 1)
             if key[0] in ("poll", "meta") and depth == 1:
-                return [Item(n, kind, "", "", insert=f"{_key_text(n)} = ", again=key[0] == "meta")
-                        for n, kind in self.names(table)]
+                return [_key_item(n, kind=kind, again=key[0] == "meta") for n, kind in self.names(table)]
             if key[0] == "meta" and depth == 2:
-                return [Item(k, "key", "", "", insert=f"{k} = ") for k in META_KEYS]
+                return [_key_item(k, again=False) for k in META_KEYS]
             if key[0] == "kwargs" and depth == 1:
                 driver = self.driver(table, text, lines)
-                return [Item(name, "key", "required" if d is None else f"default {d}", "", insert=f"{_key_text(name)} = ")
-                        for name, d, _ in self.args(driver)]
+                return [_key_item(name, _default_text(d), again=False) for name, d, _ in self.args(driver)]
         return []
 
 
@@ -1670,8 +1856,23 @@ def _bools() -> list[Item]:
     return [Item("true", "value"), Item("false", "value")]
 
 
+def _key_item(name: str, detail: str = "", doc: str = "", kind: str = "key", again: bool = True,
+              written: str | None = None) -> Item:
+    """A key to offer: it goes in as "key = " (`written`: the key as it is written, by default
+    `name`, in quotes if it must be), then (`again`) its values are offered."""
+    from . import tomlfile
+
+    return Item(name, kind, detail, doc, insert=f"{tomlfile.key(name) if written is None else written} = ",
+                again=again)
+
+
+def _default_text(default: str | None) -> str:
+    """The detail of a constructor's argument: its default (None: it has none)."""
+    return "required" if default is None else f"default {default}"
+
+
 _HAS_EQUALS = re.compile(r"[\w.\-]*[ \t]*=")
-_INLINE_KEY = re.compile(r"[{,][ \t]*(?:([A-Za-z0-9_-]+)|\"((?:[^\"\\\n]|\\.)*)\"|'([^'\n]*)')[ \t]*=")
+_INLINE_KEY = re.compile(r"[{,]" + _KEY_PART.pattern + "=")
 
 
 def _inline_keys(value: str) -> list[str]:
@@ -1692,32 +1893,21 @@ def _quotes() -> Item:
     return Item('""', "snippet", "text in quotes", back=1)  # (the cursor between them, to type the text)
 
 
-def _key_text(name: str) -> str:
-    """A key as TOML writes it: bare if it can be, else quoted."""
-    return name if _BARE_KEY.fullmatch(name) else _toml_string(name)
-
-
-def _toml_string(text: str) -> str:
-    import json
-
-    return json.dumps(text, ensure_ascii=False)
-
-
 def _toml_default(default: str, is_text: bool | None) -> str:
     """A constructor argument's default (as forms.constructor_args writes it) as a TOML value ("" if
     it cannot be one)."""
     import json
 
+    from . import tomlfile
+
     if is_text:
-        return _toml_string(default)
+        return tomlfile.value(default)
     try:
         value = json.loads(default)
     except ValueError:
-        return "" if is_text is False else _toml_string(default)
+        return "" if is_text is False else tomlfile.value(default)
     if value is None:
         return ""
-    from . import tomlfile
-
     try:
         return tomlfile.value(value)
     except (ValueError, TypeError):
@@ -1869,18 +2059,8 @@ def command_source(command: dict) -> Source:
     and cli.parse_params: "VPP channel=2", each value JSON if it can be read so): the parameters
     not given yet, as `name=`, then the values of one (its choices, true or false), written as
     they are typed there.  `command`: describe()["commands"][its name]."""
-    command = command if isinstance(command, dict) else {}
-    params = _parsed_signature(command.get("signature") or "()")
-    meta = command.get("params") or {}
-
-    def source(text: str, pos: int, explicit: bool = False):
-        try:
-            return _command(params, meta, text, max(0, min(pos, len(text))), explicit)
-        except Exception:  # noqa: BLE001 - a completion that fails must never break the field
-            _log.exception("completion failed")
-            return None
-
-    return source
+    params, meta = _command_params(command if isinstance(command, dict) else {})
+    return _guarded(partial(_command, params, meta))
 
 
 def _command(params: tuple, meta: dict, text: str, pos: int, explicit: bool):
@@ -1930,15 +2110,7 @@ def _command(params: tuple, meta: dict, text: str, pos: int, explicit: bool):
         return None
     given = {named(w) for w in [*words, *later]} - {None}
     positional = sum(1 for w in words if named(w) is None)
-    by_position = [p for p in params if p.kind in ("positional", "any")]
-    free = [p for p in params if p.kind in ("any", "keyword") and p.name not in given
-            and p not in by_position[:positional]]
-    items = [Item(f"{p.name}=", "param", _param_detail(p, meta.get(p.name)), "", again=bool(_values(p, meta.get(p.name))))
-             for p in free]
-    if positional < len(by_position) and by_position[positional].name not in given:
-        nxt = by_position[positional]
-        items += [Item(_cli_text(v), "value", nxt.name) for v in _values(nxt, meta.get(nxt.name))]
-    return _offer(begin, current, items, explicit)
+    return _offer(begin, current, _param_items(params, meta, positional, given, _cli_text), explicit)
 
 
 def _cli_text(value) -> str:

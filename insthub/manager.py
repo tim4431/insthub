@@ -96,7 +96,7 @@ from .inventory import (
     terminate,
     ui_log,
 )
-from .qt import BINDING, QtCore, QtGui, QtWidgets, application, deliver, run
+from .qt import BINDING, QAction, QtCore, QtGui, QtWidgets, application, deliver, run
 
 REFRESH_MS = 1000
 HIDDEN_REFRESH_MS = 3000  #: while only the tray icon is watching
@@ -107,13 +107,22 @@ RECIPES_FRESH = 3.0  #: seconds the recipes read from their files are believed (
 _ORIGIN_ORDER = {"local": 0, "service": 1, "remote": 2}
 _PAGE_NAMES = {"devices": "Devices", "servers": "Servers", "recipes": "Recipes", "agents": "AI agents",
                "settings": "Settings"}
-QAction = getattr(QtGui, "QAction", None) or QtWidgets.QAction  # QtWidgets in Qt 5
 Qt = QtCore.Qt
 
 
 def _preview_limit(s: Server) -> int:
     """The most elements a frame of the server's may have to be previewed."""
     return PREVIEW_LIMIT // 8 if (s.address or "").startswith("tcp://") else PREVIEW_LIMIT
+
+
+def _what_it_is(d: dict) -> tuple:
+    """What a device's describe() says of what it is: all of it but what changes as it runs (its
+    status, its streams' last frames, its tasks' runs and switches), its streams known by their
+    names and docs, its tasks by their names.  The same for two probes of a device that has only
+    run meanwhile."""
+    rest = {key: value for key, value in d.items() if key not in ("status", "streams", "tasks")}
+    streams = {name: st.get("doc") for name, st in (d.get("streams") or {}).items()}
+    return rest, streams, tuple(d.get("tasks") or ())
 
 
 def _qimage(a: np.ndarray) -> QtGui.QImage:
@@ -148,6 +157,15 @@ def _dot(status: str) -> QtGui.QIcon:
         p.end()
         icon = _icons[status] = QtGui.QIcon(pix)
     return icon
+
+
+def _front(window: QtWidgets.QWidget, activate: bool = True) -> None:
+    """Show a window in front of the others (no longer minimised), and (`activate`) as the active one."""
+    window.setWindowState(window.windowState() & ~Qt.WindowState.WindowMinimized)
+    window.show()
+    window.raise_()
+    if activate:
+        window.activateWindow()
 
 
 # ---------------------------------------------------------------- the window
@@ -245,6 +263,7 @@ class Manager(QtWidgets.QMainWindow):
         self._recipes: tuple | None = None  # recipes.available(), once read (see known_recipes)
         self._recipes_at = -math.inf  # when they were last read (-inf: read them again at once)
         self._recipes_reading = False
+        self._recipes_changes = 0  # how many times a recipes file changed here (see recipes_changed)
         self._extensions: tuple = (None, -math.inf)  # (extensions.discover(), when), for the extensions' recipes
         self._runs: list[recipes.Run] = []  # recipes started from this window (see start_recipe)
         self.recipe_ends: dict[tuple, tuple] = {}  # (file, name) -> (status, word, seconds, when) of its last run here
@@ -257,10 +276,9 @@ class Manager(QtWidgets.QMainWindow):
         self._back: tuple | str = "devices"  # where the device page goes back to
         self._py_context: tuple | None = None  # (what it was made from, complete.PyContext): see python_context
         self.file_editors: dict[str, pages.FileEditor] = {}  # file (pages.FileEditor.key_of) -> its window open
-        self._discovering = False  # a worker looks for the extensions, for the drivers they offer
+        self._asking: set = set()  # what workers find out now: "extensions", drivers' keys (see _ask_once)
         self._offers: tuple = (None, ())  # (the extensions found, the drivers they offer): see driver_offers
         self._args: dict[tuple, tuple] = {}  # (driver, folder, base) -> (its constructor's arguments, when read)
-        self._args_asking: set[tuple] = set()  # those a worker reads now
 
         self.setWindowTitle("insthub")
         self.resize(1220, 800)
@@ -465,37 +483,44 @@ class Manager(QtWidgets.QMainWindow):
         """Ask first (ui.confirm), over `parent` (a window of a file: pages.FileEditor), else this one."""
         return ui.confirm(parent or self, title, text, action)
 
+    def _code_owners(self) -> list:
+        """What holds code that can be changed and saved, each in its box `code`: the recipe open on
+        a device's page and on the Recipes page (pages._Recipes), and each file's window open
+        (pages.FileEditor, in file_editors until it is closed).  Each saves its box (save(): whether
+        it is saved now) and makes the copy kept of it (unsaved_copy()).  Not a form (a server's
+        "more keys"): its own Save and Cancel are what keeps or drops its edits."""
+        return [self.device_page.recipes, self.recipes_page.view, *self.file_editors.values()]
+
+    def _unsaved_owners(self, boxes=None) -> list:
+        """Of _code_owners(), those whose box has edits not saved (and is one of `boxes`, if given)."""
+        return [owner for owner in self._code_owners()
+                if owner.code.is_dirty() and not owner.code.isReadOnly()
+                and (boxes is None or any(owner.code is box for box in boxes))]
+
     def unsaved(self) -> list[editor.CodeEdit]:
         """The code boxes of the window (on any page) and of its files' windows open (FileEditor)
-        that have edits not saved.  Not those of a form (a server's "more keys"): its own Save and
-        Cancel are what keeps or drops them, and nothing else saves them."""
-        return [box for box in self.findChildren(editor.CodeEdit) if box.is_dirty() and not box.isReadOnly()
-                and (box.window() is self or isinstance(box.window(), pages.FileEditor)
-                     and box.window().isVisible())]  # (not a file's window closed earlier)
+        that have edits not saved (see _code_owners)."""
+        return [owner.code for owner in self._unsaved_owners()]
 
     def ask_unsaved(self, why: str, boxes=None) -> bool:
         """Before what would hide or drop edits not saved, in `boxes` (default: unsaved()): ask
-        whether to save them first ("save": each box's saveRequested, which its page handles),
+        whether to save them first ("save": what holds each box saves it, see _code_owners),
         throw them away ("discard": CodeEdit.revert) or stay ("cancel").  `why`: what is about to
         happen, as in "Save them before you <why>?".  True: go on (nothing to ask, saved, or thrown
         away); False: stay, the edits as they are (also when one could not be saved: its page says
         why, and its window comes up to say it, from the tray too)."""
-        dirty = [box for box in (self.unsaved() if boxes is None else boxes) if box.is_dirty() and not box.isReadOnly()]
-        if not dirty:
+        owners = self._unsaved_owners(boxes)
+        if not owners:
             return True
+        dirty = [owner.code for owner in owners]
         choice = self._unsaved_choice(dirty, why)
         if choice == "save":
-            for box in dirty:
-                box.saveRequested.emit()
-            left = [box for box in dirty if box.is_dirty()]
+            left = [owner.code for owner in owners if not owner.save()]
             for window in dict.fromkeys(box.window() for box in left):
-                if window is self:
-                    if not self.isVisible() or self.isMinimized():
-                        self.bring_up()
-                else:
-                    window.setWindowState(window.windowState() & ~Qt.WindowState.WindowMinimized)
-                    window.show()
-                    window.raise_()
+                if window is not self:
+                    _front(window, activate=False)  # (it comes up; the focus stays where it is)
+                elif not self.isVisible() or self.isMinimized():
+                    self.bring_up()
             return not left
         if choice == "discard":
             for box in dirty:
@@ -506,8 +531,7 @@ class Manager(QtWidgets.QMainWindow):
     def _may_leave(self, why: str) -> bool:
         """Whether the page shown may be left (or show another device): its code boxes have no edits
         not saved, or ask_unsaved() asked and they are saved or thrown away now.  (Those of the
-        other pages are hidden already; the window never asks while it renders, which goes to
-        another page only from Devices or Servers, or with show_page(ask=False).)"""
+        other pages are hidden already.)"""
         page = self.pages.currentWidget()
         return self.ask_unsaved(why, [box for box in self.unsaved() if page is not None and page.isAncestorOf(box)])
 
@@ -724,10 +748,10 @@ class Manager(QtWidgets.QMainWindow):
             follow, self._follow = (self._follow, None) if self._follow and self._follow[0] == key else (None, self._follow)
             if follow is not None and page is (self.servers_page if follow[1] is None else self.devices_page):
                 if follow[1] is not None and follow[1] in self.servers[back].device_names():
-                    self.open_device(back, follow[1])  # its page again, where the restart left it (renders)
+                    self.open_device(back, follow[1], ask=False)  # its page again, where the restart left it
                 else:
-                    self.open_server(back)
-                return
+                    self.open_server(back, ask=False)
+                return  # (each renders)
             if self._detail and self._detail[1] == key and back != key:  # on show, under a new key (a service
                 self._detail = (self._detail[0], back, *self._detail[2:])  # started, a rename): it follows
         self.sidebar.sync(servers, len(self.agents()), self._scanned, self.outdated_here)
@@ -758,18 +782,28 @@ class Manager(QtWidgets.QMainWindow):
         elif page is self.agents_page:
             self.agents_page.show_connected()
 
-    def show_page(self, name: str, ask: bool = True) -> None:
-        """One of the pages of the sidebar: "devices", "servers", "recipes", "agents" or "settings";
-        first, if a code box of the page shown has edits not saved, whether to save them (see
-        _may_leave; not `ask`: the window goes elsewhere itself, the page shown being gone, and
-        those edits stay on the page left)."""
-        if ask and not self._may_leave(f"go to {_PAGE_NAMES.get(name, name)}"):
+    def _go(self, page: QtWidgets.QWidget, select: str, detail: tuple | None, why: str,
+            ask: bool = True) -> bool:
+        """Show `page`, with `select` chosen in the sidebar and `detail` as what it shows (see
+        _selected); first, if a code box of the page shown has edits not saved, whether to save them
+        (_may_leave; `why`: what is about to happen, as in "Save them before you <why>?").  Not
+        `ask`: the window goes elsewhere itself, as render() does (the page shown is gone, or a
+        restart is over), and those edits stay on the page left.  Returns whether it went (the
+        caller then renders)."""
+        if ask and not self._may_leave(why):
+            return False
+        self._detail, self._follow = detail, None  # (another page chosen: no restart takes it back)
+        self.pages.setCurrentWidget(page)
+        self.sidebar.select(select)
+        return True
+
+    def show_page(self, name: str, ask: bool = True, why: str = "") -> None:
+        """One of the pages of the sidebar: "devices", "servers", "recipes", "agents" or "settings"
+        (`ask`, `why`: see _go; `why` is "go to <its name>" unless given)."""
+        page = {"devices": self.devices_page, "servers": self.servers_page, "recipes": self.recipes_page,
+                "agents": self.agents_page, "settings": self.settings_page}[name]
+        if not self._go(page, name, None, why or f"go to {_PAGE_NAMES.get(name, name)}", ask):
             return
-        self._detail, self._follow = None, None  # (another page chosen: no restart takes it back)
-        self.pages.setCurrentWidget({"devices": self.devices_page, "servers": self.servers_page,
-                                     "recipes": self.recipes_page, "agents": self.agents_page,
-                                     "settings": self.settings_page}[name])
-        self.sidebar.select(name)
         if name == "recipes":
             self._recipes_at = -math.inf  # (read again now: you may have just written one)
             self.recipes_page.view.close_recipe()  # (the tiles, as Devices shows its tiles)
@@ -779,20 +813,19 @@ class Manager(QtWidgets.QMainWindow):
             self.settings_page.sync()
         self.render()
 
-    def open_device(self, key: str, name: str) -> None:
+    def open_device(self, key: str, name: str, ask: bool = True) -> None:
+        """The page of device `name` of the server `key` (`ask`: see _go).  Back goes to the server's
+        page if it was opened from there, else to Devices."""
         s = self.servers.get(key)
-        if s is None or not self._may_leave(f"open {name}"):
+        from_server = self.pages.currentWidget() is self.server_page
+        if s is None or not self._go(self.device_page, "servers" if from_server else "devices",
+                                     ("device", key, name), f"open {name}", ask):
             return
-        self._follow = None
         if s.address in self._uis:  # its UIs looked up again (manifests and your list of extensions change)
             self._uis[s.address] = -math.inf, *self._uis[s.address][1:]
         self._recipes_at = -math.inf
-        from_server = self.pages.currentWidget() is self.server_page
         self._back = ("server", key) if from_server else "devices"
-        self._detail = ("device", key, name)
         self.device_page.header.back.setText(s.name if from_server else "Devices")
-        self.pages.setCurrentWidget(self.device_page)
-        self.sidebar.select("servers" if from_server else "devices")
         self.render()
 
     def _restarted(self, mark: dict) -> str | None:
@@ -806,22 +839,21 @@ class Manager(QtWidgets.QMainWindow):
                 return key
         return None
 
-    def open_server(self, key: str) -> None:
-        if key not in self.servers or not self._may_leave(f"open {self.servers[key].name}"):
-            return
-        self._follow = None
-        self._detail = ("server", key)
-        self.pages.setCurrentWidget(self.server_page)
-        self.sidebar.select("servers")
-        self.render()
+    def open_server(self, key: str, ask: bool = True, why: str = "") -> None:
+        """The page of the server `key` (`ask`, `why`: see _go; `why` is "open <its name>" unless given)."""
+        if key in self.servers and self._go(self.server_page, "servers", ("server", key),
+                                            why or f"open {self.servers[key].name}", ask):
+            self.render()
 
     def go_back(self) -> None:
-        if self._detail is None or not self._may_leave("go back"):
+        """From a device's page, to its server's if it was opened from there (else to Devices); from a
+        server's, to Servers."""
+        if self._detail is None:
             return
         if self._detail[0] == "device" and self._back != "devices" and self._back[1] in self.servers:
-            self.open_server(self._back[1])
+            self.open_server(self._back[1], why="go back")
         else:
-            self.show_page("devices" if self._detail[0] == "device" else "servers")
+            self.show_page("devices" if self._detail[0] == "device" else "servers", why="go back")
 
     def _selected(self) -> tuple | None:
         """What is shown: ("device", server key, name), ("server", key), or None for a list."""
@@ -1047,10 +1079,13 @@ class Manager(QtWidgets.QMainWindow):
         """Every recipe, as recipes.available() says: (recipes, the files that cannot be read); None
         until a worker has read them, after which the window renders again.  Read again after
         RECIPES_FRESH seconds, and when a page that shows them opens (a file that did not change is
-        not read again); the extensions are looked for again after UIS_FRESH seconds."""
+        not read again); the extensions are looked for again after UIS_FRESH seconds.  What a read
+        begun before a file changed here (recipes_changed) found is taken only if nothing was known
+        yet; they are read again then."""
         if self._recipes_reading or time.monotonic() - self._recipes_at <= RECIPES_FRESH:
             return self._recipes
         self._recipes_reading, self._recipes_at = True, time.monotonic()
+        changes = self._recipes_changes
         found, when = self._extensions
         discovered = found if time.monotonic() - when <= UIS_FRESH else None
 
@@ -1062,16 +1097,16 @@ class Manager(QtWidgets.QMainWindow):
             self._recipes_reading = False
             if discovered is None:
                 self._extensions = result[0], time.monotonic()
-            stale = self._recipes_at == -math.inf  # (asked for again meanwhile: a file may have changed since)
+            stale = self._recipes_changes != changes  # (a file changed here since: this is older)
             if result[1] != self._recipes and (not stale or self._recipes is None):
                 self._recipes = result[1]
                 self.render()
-            elif stale:
-                self.render()  # (which reads them again)
+            elif self._recipes_at == -math.inf:
+                self.render()  # (asked for again meanwhile: render reads them again)
 
         def failed(exc):
             self._recipes_reading = False
-            self._recipes = [], [pages.error_text(exc)]
+            self._recipes = [], [ui.error_text(exc)]
             self.render()
 
         self.submit(self.actions, read, done, failed)
@@ -1086,22 +1121,22 @@ class Manager(QtWidgets.QMainWindow):
         """A recipes file changed (Save as recipe; a recipe's code saved; a file saved in its
         window, or made: `file`): read them again now.  The file of `recipe` (or `file`) is read at
         once, here, so that every page shows its recipes as they are now (the others follow from a
-        worker)."""
+        worker).  (The page that saved it has just read it: recipes.read_file finds what the file
+        says in its cache.)"""
         listed, problems = self._recipes if self._recipes is not None else ([], [])
         whose = recipe or next((r for r in listed if file is not None and recipes._same_file(r.file, Path(file))), None)
-        if whose is not None:  # (whose recipes they are: as the list has them)
-            file, origin, python = whose.file, whose.origin, whose.python
-        elif file is not None and Path(file).parent == recipes.folder() and not Path(file).name.startswith(("_", ".")):
-            origin, python = recipes.YOURS, extensions.venv_python(recipes.folder())  # (a new file of yours)
-        else:
-            file = None  # (not a file the window lists: the worker reads them all)
-        if file is not None and self._recipes is not None:
-            found, said = recipes.read_file(file, origin, python)
+        if whose is not None:  # (whose recipes they are, and with which Python: as the list has them)
+            file, read_as = whose.file, (whose.origin, whose.python)
+        else:  # (a new file of yours; else not a file the window lists: the worker reads them all)
+            read_as = recipes.origin_of(file) if file is not None else None
+        if read_as is not None and self._recipes is not None:
+            file = Path(file)
+            found, said = recipes.read_file(file, *read_as)
             at = next((i for i, r in enumerate(listed) if r.file == file), len(listed))
             listed = [r for r in listed if r.file != file]
             listed[at:at] = found
-            mine = f"{file}:"
-            self._recipes = listed, [p for p in problems if not p.startswith(mine)] + said
+            self._recipes = listed, [p for p in problems if getattr(p, "file", None) != file] + said
+        self._recipes_changes += 1  # (a read under way began before: see known_recipes)
         self._recipes_at = -math.inf
         self.render()
 
@@ -1109,13 +1144,14 @@ class Manager(QtWidgets.QMainWindow):
         """What a recipe's code box completes from (complete.PyContext): each device of the servers
         the window knows, as its last probe described it ({} for one whose server does not answer),
         and where it is (its class, its server, whether it is simulated); the recipe's parameters
-        and file.  The same object while nothing changed, so that the completions keep their cache."""
+        and file.  The same object while none of that changed (a probe that finds only what the
+        devices are doing now changes nothing: _what_it_is), so that the completions keep their
+        cache."""
         servers = self._ordered()
-        made = [(s.key, s.probe) for s in servers]
-        old = self._py_context
-        if old is not None and old[0][1:] == (params, path) and len(old[0][0]) == len(made) and \
-                all(a[0] == b[0] and a[1] is b[1] for a, b in zip(old[0][0], made, strict=True)):
-            return old[1]
+        made = (tuple(params), path, tuple((s.name, tuple((name, _what_it_is(s.device(name) or {}))
+                                                          for name in s.device_names())) for s in servers))
+        if self._py_context is not None and self._py_context[0] == made:
+            return self._py_context[1]
         devices: dict[str, dict] = {}
         where: dict[str, str] = {}
         for s in servers:
@@ -1127,7 +1163,7 @@ class Manager(QtWidgets.QMainWindow):
                 where[name] = " · ".join(x for x in (d.get("type", ""), s.name, "simulated" if d.get("simulated")
                                                      else "") if x)
         context = complete.PyContext(devices=devices, where=where, params=tuple(params), path=path)
-        self._py_context = (made, params, path), context
+        self._py_context = made, context
         return context
 
     def driver_offers(self) -> tuple[tuple[str, str], ...]:
@@ -1135,18 +1171,11 @@ class Manager(QtWidgets.QMainWindow):
         for a server file's driver = "...": insthub's own at once, those of the others as a worker
         last found them (extensions.discover, looked for again after UIS_FRESH seconds)."""
         found, when = self._extensions
-        if (found is None or time.monotonic() - when > UIS_FRESH) and not self._discovering:
-            self._discovering = True
+        if found is None or time.monotonic() - when > UIS_FRESH:
+            def keep(result):  # (failed: what was known, so that it is not asked again at once)
+                self._extensions = (self._extensions[0] or [] if result is None else result), time.monotonic()
 
-            def done(result):
-                self._discovering = False
-                self._extensions = result, time.monotonic()
-
-            def failed(exc):
-                self._discovering = False
-                self._extensions = self._extensions[0] or [], time.monotonic()  # (not asked again at once)
-
-            self.submit(self.actions, extensions.discover, done, failed)  # (it may ask systemd)
+            self._ask_once("extensions", extensions.discover, keep)  # (it may ask systemd)
         if self._offers[0] is not found or not self._offers[1]:
             self._offers = found, forms.offered_drivers(found or [])
         return self._offers[1]
@@ -1157,19 +1186,25 @@ class Manager(QtWidgets.QMainWindow):
         known, then what it found (believed for UIS_FRESH seconds; () if it cannot know)."""
         key = (driver, folder, str(base or ""))
         known = self._args.get(key)
-        if (known is None or time.monotonic() - known[1] > UIS_FRESH) and key not in self._args_asking:
-            self._args_asking.add(key)
-
-            def done(found):
-                self._args_asking.discard(key)
+        if known is None or time.monotonic() - known[1] > UIS_FRESH:
+            def keep(found):  # (failed: (), as for a driver whose arguments cannot be known)
                 self._args[key] = tuple(found or ()), time.monotonic()
 
-            def failed(exc):
-                self._args_asking.discard(key)
-                self._args[key] = (), time.monotonic()
-
-            self.submit(self.actions, lambda: forms.constructor_args(driver, folder, base), done, failed)
+            self._ask_once(key, lambda: forms.constructor_args(driver, folder, base), keep)
         return known[0] if known is not None else None
+
+    def _ask_once(self, key, fn, keep) -> None:
+        """Run fn() on a worker, unless one runs already for `key` (see _asking); then, in the GUI
+        thread, `keep(what it returned)`, or keep(None) if it failed."""
+        if key in self._asking:
+            return
+        self._asking.add(key)
+
+        def done(result):
+            self._asking.discard(key)
+            keep(result)
+
+        self.submit(self.actions, fn, done, lambda exc: done(None))
 
     def start_recipe(self, recipe: recipes.Recipe, values: dict) -> recipes.Run:
         """Run a recipe in a process of its own (recipes.start), which is stopped if the window quits
@@ -1481,10 +1516,7 @@ class Manager(QtWidgets.QMainWindow):
                     self.say(f"Cannot open {path}")
                 return None
             self.file_editors[key] = window
-        window.setWindowState(window.windowState() & ~Qt.WindowState.WindowMinimized)
-        window.show()
-        window.raise_()
-        window.activateWindow()
+        _front(window)
         if line is not None:
             window.go_to(line)
         return window
@@ -1508,10 +1540,7 @@ class Manager(QtWidgets.QMainWindow):
     # -- the tray -------------------------------------------------------------
     def bring_up(self, select: tuple | None = None) -> None:
         """Show the window in front, optionally with a server or device shown."""
-        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
-        self.show()
-        self.raise_()
-        self.activateWindow()
+        _front(self)
         if select is not None and select[1] in self.servers:
             if select[0] == "server":
                 self.open_server(select[1])
@@ -1601,17 +1630,15 @@ class Manager(QtWidgets.QMainWindow):
         window ask first, and leave nothing to keep.)"""
         log = logging.getLogger("insthub")
         kept = []
-        for box in self.unsaved():
-            owner = box.parentWidget()
-            while owner is not None and not hasattr(owner, "unsaved_copy"):
-                owner = owner.parentWidget()
+        for owner in self._unsaved_owners():
+            box = owner.code
             try:
-                found = owner.unsaved_copy() if owner is not None else None
+                found = owner.unsaved_copy()
                 if found is None:
                     continue
-                path, text = found
-                copy = _copy_path(Path(path))
-                data = recipes._encoded(text, None, copy.name) if copy.suffix == ".py" else text.encode("utf-8")
+                path, text = Path(found[0]), found[1]
+                copy = _copy_path(path)
+                data = recipes.encode_text(copy, text)
                 fd = os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # (a new file, private)
                 with os.fdopen(fd, "wb") as f:
                     f.write(data)
@@ -1622,14 +1649,17 @@ class Manager(QtWidgets.QMainWindow):
             log.warning("changes not saved (%s) are kept in %s", box.accessibleName() or path.name, copy)
             kept.append(str(copy))
         if kept:
-            listed = [p for p in str(self.settings.value("unsaved-copies", "") or "").split("\n") if p]
-            self.settings.setValue("unsaved-copies", "\n".join(dict.fromkeys([*listed, *kept])))
+            self.settings.setValue("unsaved-copies", "\n".join(dict.fromkeys([*self._copies_kept(), *kept])))
             self.settings.sync()
+
+    def _copies_kept(self) -> list[str]:
+        """The copies _keep_unsaved() made that the next start offers (the setting "unsaved-copies")."""
+        return [p for p in str(self.settings.value("unsaved-copies", "") or "").split("\n") if p]
 
     def _offer_kept(self) -> None:
         """At the start: open the copies of what the program kept as it ended last time with changes
         not saved (_keep_unsaved), if you say so; asked once, the copies stay where they are."""
-        listed = [p for p in str(self.settings.value("unsaved-copies", "") or "").split("\n") if p]
+        listed = self._copies_kept()
         if self._closed or not listed:
             return
         self.settings.remove("unsaved-copies")

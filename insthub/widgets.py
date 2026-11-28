@@ -7,6 +7,9 @@ Nothing here knows about servers or devices; manager.py fills these widgets in.
     icon(), draw_icon()     line icons on a 16 x 16 grid, drawn (no icon theme needed)
     label(), button(), card(), table(), fill(), confirm(), esc(), short(), error_text()
                             small widgets and the text they show
+    restyle(), fixed_pitch()
+                            a widget's look set after it is made: a property its stylesheet
+                            selects on, the fixed-pitch font of a text box
     Pill                    a status: a coloured dot and a word, on a tint of the colour
     Tag                     a word in a box beside a title, such as SIM
     paint_chips()           short texts in quiet boxes, in a row (a recipe's parameters)
@@ -177,11 +180,14 @@ def _tint(ink: str, t: Theme, alpha: float) -> str:
 
 
 def role_stylesheet(t: Theme, pt: float) -> str:
-    """The look of the widgets that say what they are (`role`, `card`, `kind`): muted and small
-    text, an error in red, a card, the line between rows, code, the button of the main action
-    (whose icon is drawn for it).  Part of the window's stylesheet; alone, what widgets made from
-    these (controls.py) bring into a program of their own, whose other widgets keep their look.
-    `pt`: the base font size."""
+    """The look of the widgets that say what they are (`role`, `card`, `notice`, `kind`): muted and
+    small text, an error in red, a card, a notice on a tint of a status colour ("bad": something is
+    wrong; "busy": something needs a choice, as a file changed on disk), the line between rows, code,
+    the button of the main action (whose icon is drawn for it).  Part of the window's stylesheet;
+    alone, what widgets made from these (controls.py) bring into a program of their own, whose other
+    widgets keep their look.  `pt`: the base font size."""
+    ink = QtGui.QColor(STATUS["busy"])
+    busy = f"{ink.red()}, {ink.green()}, {ink.blue()}"  # (see through: the same on a light page and a dark one)
     return f"""
 QLabel[role="muted"] {{ color: {t.muted}; }}
 QLabel[role="small"] {{ color: {t.muted}; font-size: {pt * 0.9:.1f}pt; }}
@@ -189,6 +195,8 @@ QLabel[role="error"] {{ color: {STATUS['bad']}; }}
 QFrame[card="true"] {{ background: {t.surface}; border: 1px solid {t.border}; border-radius: 12px; }}
 QFrame[notice="bad"] {{ background: {_tint(STATUS['bad'], t, 0.12 if t.dark else 0.07)};
                         border: 1px solid {_tint(STATUS['bad'], t, 0.45 if t.dark else 0.3)}; border-radius: 10px; }}
+QFrame[notice="busy"] {{ background: rgba({busy}, 0.10); border: 1px solid rgba({busy}, 0.45);
+                         border-radius: 10px; }}
 QFrame[role="rule"] {{ background: {t.border}; border: none; }}
 QPlainTextEdit[role="code"], QLineEdit[role="code"] {{ font-family: monospace; }}
 QPushButton[kind="primary"] {{ background: {t.accent}; border: 1px solid {t.accent}; border-radius: 8px;
@@ -597,6 +605,30 @@ def boxed(widget: QtWidgets.QWidget, margins=(0, 4, 0, 4)) -> QtWidgets.QFrame:
     frame, layout = card(margins=margins, spacing=0)
     layout.addWidget(widget)
     return frame
+
+
+def restyle(widget: QtWidgets.QWidget, **properties) -> None:
+    """Set properties that a stylesheet selects on (`role`, `kind`, `invalid`, `notice`; None unsets
+    one) and show the look they give: Qt does not restyle a widget when such a property changes.
+    `restyle(status, role="error")`.  A widget that has these values already is left as it is."""
+    changed = {name: value for name, value in properties.items() if widget.property(name) != value}
+    for name, value in changed.items():
+        widget.setProperty(name, value)
+    if changed:
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+
+
+def fixed_pitch(box: QtWidgets.QWidget) -> None:
+    """Show a text box's text (a QPlainTextEdit, QTextEdit or QLineEdit) in the system's fixed-pitch
+    font: a stylesheet's "monospace" alone (the window's, role_stylesheet's) may name a font that is
+    not, as on Windows.  The family goes into the box's own stylesheet, after what it has there:
+    that beats the window's."""
+    fixed = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont)
+    box.setFont(fixed)
+    kind = next(c.__name__ for c in type(box).__mro__ if getattr(QtWidgets, c.__name__, None) is c)  # (Qt's own)
+    family = fixed.family().replace('"', "")
+    box.setStyleSheet(f'{box.styleSheet()}\n{kind} {{ font-family: "{family}"; }}'.lstrip())
 
 
 def confirm(parent: QtWidgets.QWidget | None, title: str, text: str, action: str) -> bool:

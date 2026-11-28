@@ -46,15 +46,6 @@ def _edit_text(value) -> str:
     return plain if isinstance(plain, str) else json.dumps(plain, default=str)
 
 
-def _fixed_pitch(box: QtWidgets.QPlainTextEdit) -> None:
-    """Show a box's text in the system's fixed-pitch font: a stylesheet's "monospace" alone (the
-    window's, role_stylesheet's) may name a font that is not, as on Windows."""
-    fixed = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont)
-    box.setFont(fixed)
-    family = fixed.family().replace('"', "")
-    box.setStyleSheet(f'QPlainTextEdit {{ font-family: "{family}"; }}')  # (beats the stylesheets' monospace)
-
-
 def _listed(names) -> list[str] | None:
     """`include` or `exclude` as a list: None stays None, and one name is not taken for its letters."""
     if names is None:
@@ -233,9 +224,7 @@ class _PropRow(QtWidgets.QWidget):
 
     def say(self, text: str, error: bool = False) -> None:
         self.message.setText(ui.esc(text))
-        self.message.setProperty("role", "error" if error else "small")
-        self.message.style().unpolish(self.message)
-        self.message.style().polish(self.message)
+        ui.restyle(self.message, role="error" if error else "small")
         self.message.setVisible(bool(text))
 
 
@@ -379,14 +368,13 @@ class Commands(_Part):
         self.table.itemDoubleClicked.connect(lambda *_: self.args.setFocus())
         self.chosen = ui.label("Choose a command above, then Run.", "muted", select=True)
         self.args = CodeLine()  # (a QLineEdit: Tab completes the command's parameters, then their values)
-        self.args.set_theme(self.theme)  # (its completions in the panel's colours, not the window's)
         self.args.setPlaceholderText("arguments, as on the command line: VPP channel=2 gains=[1, 2]")
         self.args.returnPressed.connect(self.run)
         self.run_button = ui.button("Run", "start", kind="primary", tip="Run the command on the instrument",
                                     slot=self.run)
         self.result = QtWidgets.QPlainTextEdit()
         self.result.setProperty("role", "code")
-        _fixed_pitch(self.result)
+        ui.fixed_pitch(self.result)
         self.result.setReadOnly(True)
         self.result.setPlaceholderText("The result appears here.")
         self.result.setMaximumHeight(150)
