@@ -14,6 +14,7 @@ rest describe insthub as it is.
 - [Extensions](#extensions) (manifests; finding, checking and starting them)
 - [Recipes](#recipes) (snippets kept as Python functions, run by name)
 - [A generic UI good enough for most devices](#a-generic-ui-good-enough-for-most-devices)
+- [Code and TOML editors](#code-and-toml-editors) (Python and TOML in colour, changed in the window)
 - [Keeping the core light](#keeping-the-core-light)
 - [The plan, in order](#the-plan-in-order)
 - [What we learned from other projects](#what-we-learned-from-other-projects)
@@ -71,8 +72,8 @@ flowchart TB
         drv["driver<br/>plain Python + vendor library"]
     end
     subgraph opt["Optional parts of insthub: loaded only by the programs that use them"]
-        gui["qt, controls, viewer, sim_ui, manager,<br/>pages, forms, widgets, inventory"]
-        rest["cli, config, tomlfile, service, launcher, sim,<br/>bench, mcp, render, extensions, recipes"]
+        gui["qt, controls, viewer, sim_ui, manager,<br/>pages, forms, widgets, editor, inventory"]
+        rest["cli, config, tomlfile, service, launcher, sim,<br/>bench, mcp, render, extensions, recipes, complete"]
     end
     subgraph core["The core: what import insthub loads"]
         c["device, server, client, codec,<br/>wire, registry, errors<br/>needs only numpy and msgpack"]
@@ -88,7 +89,7 @@ flowchart TB
 | Place | Loaded by | May depend on |
 |---|---|---|
 | **Core** | every lab program | the standard library, numpy, msgpack |
-| **Optional parts of insthub** | the `insthub` command, the window (`insthub gui`), the MCP server, servers started from a `.toml` | the core, plus their extra (`gui`: Qt and pyqtgraph; `mcp`: matplotlib) |
+| **Optional parts of insthub** | the `insthub` command, the window (`insthub gui`), the MCP server, servers started from a `.toml` | the core, plus their extra (`gui`: Qt, pyqtgraph and Pygments; `mcp`: matplotlib) |
 | **Extensions** | the server that hosts the device, and the program that shows its UI | insthub, plus whatever their instrument needs |
 
 An extension mechanism must keep this true.
@@ -619,7 +620,9 @@ one.
 and `[extension] recipes` in manifests; `insthub run`, `insthub recipes` and
 `insthub check FILE.py`; the window's **Recipes** page, the device page's
 **Recipes** tab and **Save as recipe...**; recipes in the agents' `describe`,
-and `run_recipe`. [Recipes](guide.md#recipes) in the guide is the how-to.*
+and `run_recipe`. Their code is changed in the window too (step 15: [code and
+TOML editors](#code-and-toml-editors)). [Recipes](guide.md#recipes) in the
+guide is the how-to.*
 
 A lab keeps snippets: set the Red Pitaya to a square wave; arm it, wait for a
 trigger and read its buffer; start the SynthHD's comb and take a trace at
@@ -802,8 +805,8 @@ them all, and each device's page those that use it, as read from the file.
 
 This is not the central store of settings we decided against: nothing is
 saved unless someone saves it, nothing is shared through a service, and a
-file of recipes is its owner's, edited in an editor and kept in git if they
-like, as `devices.toml` is.
+file of recipes is its owner's, edited in the window or in any editor, and
+kept in git if they like, as `devices.toml` is.
 
 ### Names
 
@@ -903,6 +906,183 @@ same). A name that the device does not have is reported then: for a wrapped
 driver already when the file is checked, since making its device runs none
 of the driver's code.
 
+## Code and TOML editors
+
+*Status: implemented (step 15): `insthub/editor.py`, the code boxes, and
+`insthub/complete.py`, what they offer and mark; a recipe's code changed and
+saved where it is shown, a window per file (`pages.FileEditor`) for recipes
+files, server configs and `devices.toml`, and **New recipe file...**; the New
+server dialog's "more keys" box and preview; the arguments line of the
+Commands tab. [Editing in the window](guide.md#editing-in-the-window) in the
+guide is the how-to. The evidence (the options measured, what the checks
+corrected) is in [code and TOML editors](researches/code-editors.md).*
+
+The window shows Python and TOML in several places: a recipe's code, the
+example on the empty Recipes page, the server dialog's "more keys" box and
+its preview of the file. They were plain text boxes, and recipe files and
+server files were edited in an outside editor. Now they are in colour, with
+the file's own line numbers, edited with VS Code's keys, and they offer what
+may come next as you type.
+
+insthub has an editor of its own, on Qt's plain text box:
+
+- `CodeEdit`, a `QPlainTextEdit`. A `QSyntaxHighlighter` colours it with
+  Pygments' Python and TOML lexers, run one line at a time with the lexer's
+  state kept in each line's block state (a copy of Pygments' loop, with its
+  BSD notice, that stops at the end of the line). A gutter shows the line
+  numbers, the current line and the matching bracket are marked, and it has
+  a find bar, a popup of completions and problems underlined. It keeps the
+  `QPlainTextEdit` API, so the code that filled the old boxes, and their
+  tests, still work.
+- `CodeLine`, a `QLineEdit`, has the same popup and no colours.
+- `complete.py` decides what is offered and what is wrong, with no Qt. A
+  *source* is `source(text, pos, explicit) -> (start, items)`, and a
+  *checker* is `checker(text) -> [Problem]`. The source decides itself
+  when to open (after two letters of a name, after a `.` whose left side it
+  knows, in the quotes of a device's name), so the widget holds no rules
+  about Python or TOML.
+
+### Why its own editor
+
+- **It keeps the three rules.** Pygments is one pure-Python wheel (BSD, 1.25
+  MB), in the `gui` extra as `pygments>=2.17,<3` (2.17 is the first whose
+  TOML lexer reads a string over several lines; below 3, because `editor.py`
+  runs a copy of its lexer loop, and a test compares it with Pygments' own),
+  and only `editor.py` imports it, when the first box needs it. `import
+  insthub` does not change. Without Pygments (an older install, PyQt from
+  conda) the text is in one colour and the rest works.
+  The editor goes through `insthub.qt`, so it runs with any binding the
+  window runs with; it is tested on PyQt6 and PySide6. Nothing in it knows an
+  instrument: devices come from `describe()`.
+- **The others cost more than they give.** QScintilla has bindings for PyQt
+  only, a Python lexer from 2019 and no TOML lexer, and is GPL with one
+  maintainer. Monaco or CodeMirror in Qt WebEngine is about 120 MB of
+  download, 350 MB of memory and four Chromium processes for a few code
+  boxes, with a history of GPU and Wayland breakage. Both would still need
+  a plain-Qt editor for the installs that lack them, so insthub would keep two.
+- **What makes it feel like VS Code is insthub's own.** No general engine
+  (jedi, the Python language servers) completes `synth.` with the device's
+  commands: they exist only when the program runs. `complete.py` takes them
+  from the `describe()` the window already holds from its last probe of each
+  server, so typing makes no call to a server and needs no network. Which
+  name is which device is found by the same walk of the code that the check
+  before a run uses (`recipes.Names`, around `_Module._device_of`), so
+  the editor and the check agree.
+- **It is fast enough.** A keystroke takes about 2 ms at line 1,000 of a
+  2,000-line file, and loading and colouring that file about 85 ms. A
+  completion takes under 2 ms. Recipes are 20 to 150 lines, server files
+  fewer.
+
+### What it offers and marks
+
+| Where | Offered | Marked |
+|---|---|---|
+| Python: a recipe's code, a file of recipes | device names in `insthub.device("...")`; a device's commands and properties after a name bound to it, with signature, unit, limits and the dangerous mark; the Bus after `.bus.`, and the names in its quotes; a command's parameters as `name=`, then their choices; insthub's API; what a module the window has loaded holds (read with `vars()`, never imported); the recipe's parameters, keywords, builtins, the names of the file | `compile()`'s syntax errors as you type; `recipes.check_file`'s problems and notes while the text is as saved |
+| TOML: a server's config, the "more keys" of one device | tables; `[server]` keys; insthub's keys (`config._RESERVED`) with what each takes; the driver's constructor arguments (`forms.constructor_args`, read without importing the driver); values: true or false, defaults, the drivers the extensions offer, the device's names for `poll`, `dangerous` and `meta` | `tomllib` at its line and column; unknown `[server]` keys with "did you mean"; values of the wrong kind (`config._wrong_kinds`); names that cannot be device names; a device without a driver |
+| `devices.toml` | its two tables, the names of devices on other computers, an address | names and addresses |
+| a command's arguments (Commands tab) | parameters as `name=`, then their choices, written as `cli.parse_params` reads them back | |
+
+The order follows VS Code's fuzzy rule: the first letter typed must start a
+word of the name (so `ma` does not offer `format`), and runs of letters,
+the same case and shorter names count. What insthub knows (devices,
+commands, keys) comes before the names of the buffer, and those before
+keywords. Nothing checks a driver's arguments while you type, since that
+imports the driver: the server does when it starts, and so do `insthub check
+FILE.toml` and `insthub service install`.
+
+### Saving, and never losing an edit
+
+Editing in the window could lose people's code. What keeps it from doing so:
+
+- **Only over the version read.** A file's stamp (`recipes.stamp`: its
+  mtime in nanoseconds and its size) is taken before its text is read. A
+  save writes only if the stamp is unchanged, else it asks or refuses and
+  writes nothing. A recipe's code box writes back only its function's lines
+  (`recipes.write_span`), and every other byte of the file as it was, each
+  line its own line end (a file may mix `\n` and `\r\n`); a file's window
+  writes all of it.
+- **The file as it was.** A `.py` file is written by `recipes.write_source`:
+  its encoding (a BOM, a coding line), CRLF if it had it, and its mode are
+  kept, through a temporary file and `os.replace`. A file's window writes
+  every file through `recipes.write_text`, which writes a `.py` file so and
+  any other in UTF-8, with the line ends it had. Both follow a link to its
+  target and refuse one another user made, and a file that is read-only.
+- **Only what a box keeps as it is.** Qt keeps U+2029 (the paragraph
+  separator, pasted from a PDF), U+FDD0 and U+FDD1 only as line breaks,
+  which a save would write as new lines, in lines nobody changed. A file
+  that holds one is only shown, and says where (`editor.unkeepable`).
+- **Editable only where it is yours.** A recipes file is changed in the
+  window only if you may write it and no other user may change it or its
+  folder: the rule by which insthub runs recipes at all
+  (`extensions._others`). Otherwise it is shown read-only, with the reason.
+- **Changes made elsewhere.** The window looks at the file's stamp about
+  once a second (polling, as it does for code that changed under a server;
+  no `QFileSystemWatcher`). With no edits, the new text is shown at once;
+  with edits, they are never replaced, and a bar offers Reload or Keep mine.
+  A recipe's code box is a part of its file: when another part changes (a
+  recipe beside it, a line above), its own lines are followed to where they
+  are now, without a bar. If Keep mine finds the recipe gone from the file
+  (renamed or deleted there), saving offers to add it at the file's end.
+- **Run saves first**, since a run reads the file from disk. If the save
+  fails, nothing runs; nor does code that is not Python, which is not
+  saved either, since saved it would leave every recipe of the file
+  unusable. **Save** writes it all the same, as an editor does, and says
+  that the file's recipes cannot be used until it is fixed; the list then
+  links the file, to open it at the line.
+- **Not restarted on a broken file.** After a server's file is saved in
+  its window, a restart is offered only if the file is TOML (or Python) and
+  config takes its `[server]` and devices (`complete.toml_problems`'s
+  errors): a server stopped for a file it cannot start from would leave
+  its instruments offline.
+- **Asked before edits are left.** `Manager.ask_unsaved` offers Save,
+  Discard or Cancel before a recipe is closed or another opened, before the
+  page is left, its file opened in a window of its own, a file's window
+  closed or the window quit. Hidden in the tray, the window keeps the edits
+  and asks nothing. A save that fails keeps the window open, and brings it
+  up from the tray to say why. A form's boxes (the server dialog's "more
+  keys") are not asked about: its own Save and Cancel keep or drop them.
+- **Kept when nobody can be asked.** A log out, a shut down, SIGTERM or
+  Ctrl-C ends the program without a question (Qt 6 has no session
+  management to ask in). Code typed and not saved is then written next to
+  its file, as the file would be saved (`.lab.unsaved.py`, readable only by
+  you, never a file of recipes), said in the log, and offered at the next
+  start (`Manager._keep_unsaved`, `_offer_kept`).
+- **The window's keys.** Esc (back) and Ctrl+F (search the devices) are
+  window actions, which would take those keys from a focused box. A box
+  accepts the shortcut first (`ShortcutOverride`) while it needs the key: Esc
+  always in a box that can be edited (as in VS Code, Esc never leaves the
+  page from the code), and in one to read while its find bar is open;
+  Ctrl+F always. Tab indents in a box, so Ctrl+Tab and Ctrl+Shift+Tab move
+  the focus out of it, and Ctrl+M makes Tab move it (VS Code's key).
+
+The server dialog stays the editor of record for a server's config: it
+changes only what you change and keeps the comments. The window of a file
+is for what the form does not hold.
+
+### Later steps
+
+- **jedi**, optional, for what the domain engine does not know: the names of
+  libraries in the recipe's own Python, local types, call tips (until then,
+  the popup shows a signature too long for its row in full under the list).
+  In a child
+  process of the recipe's Python (in-process jedi imports compiled modules
+  into the window; an extension's Python needs `safe=False`), on one worker
+  of its own (jedi is not thread-safe), with `gc.freeze()` after its first
+  use, and never `jedi.Interpreter` on a live proxy, which reads properties
+  from the instrument as you type.
+- **Colours for output and logs** (a traceback's lines as links into the
+  code, log levels), from a highlighter that never changes the text.
+- **Help for outside editors**: device stubs (`.pyi`) made from
+  `describe()`, which ty, pyright and pyrefly read; a JSON Schema for server
+  files, which taplo and tombi check against; and two small fixes in the
+  core (`bus: Bus` annotated on `DeviceProxy`, and `.device` imported before
+  `.client` in `__init__.py`, which ends the false "module is not callable"
+  errors of type checkers).
+- **Replace** in the find bar (Ctrl+H) and go to a line (Ctrl+G).
+- Not planned: multiple cursors, folding, go-to-definition, formatting.
+  **Open in your editor**, which hands a file to the editor people already
+  use, stays.
+
 ## Keeping the core light
 
 *Status: implemented. `tests/test_footprint.py` enforces the limits below,
@@ -914,12 +1094,13 @@ What `import insthub` may load:
 - `insthub.device`, `server`, `client`, `codec`, `wire`, `registry` and
   `errors`, and `_version`, the one line that holds insthub's version.
 
-What it must not load: Qt in any binding, pyqtgraph, matplotlib,
+What it must not load: Qt in any binding, pyqtgraph, Pygments, matplotlib,
 `importlib.metadata`, `asyncio`, or any of insthub's optional modules
 (`config`, `extensions`, `recipes`, `qt`, `controls`, `viewer`, `sim_ui`, `manager`, `pages`,
-`forms`, `widgets`, `inventory`, `render`, `mcp`, `sim`, `bench`, `service`,
+`forms`, `widgets`, `editor`, `complete`, `inventory`, `render`, `mcp`, `sim`, `bench`, `service`,
 `launcher`, `cli`, `tomlfile`). It must not write a file or open a connection
-either.
+either. Pygments, in the `gui` extra, is imported only by `editor.py`, when
+the first code box is coloured.
 
 `import insthub` used to add about 210 modules to a bare Python and take
 about 40 ms on the lab PC, half of that numpy. About 6 ms of it was
@@ -980,6 +1161,7 @@ so they are built on guard rails.
 | 12 | **Done.** Which servers run older code: each server lists the files of the code it loaded, with their times, in its `.json` file (`server._code`: insthub's own modules and those of its devices' folders, not a Python environment's); one rule, `extensions.outdated`, compares them with the disk and each device's `extension_version` with its manifest's `version`, for `insthub list` and the window (the OUT OF DATE mark on a server's card and above its devices, and why, in a Code row under its state on its page, with a Restart link when the window can restart it). A config whose `[server]`, `[devices]` or device entry is not a table is a problem of the file, said with its others, not an `AttributeError` | `server.py`, `extensions.py`, `cli.py`, `inventory.py`, `manager.py`, `pages.py`, `config.py` | small |
 | 13 | **Done.** Bringing services up to date, for programs and people alike: a unit an older insthub wrote is recognised (`service.units()`' `"stale"`, what is old about it; a unit's first line says its format), and one written or changed by hand, or by a newer insthub, is left alone and says why (`"unchecked"`); one rule, `service.plan`, says what each service needs, and `service.update` does it (a stale unit written anew for the same file and Python, keeping whether it starts at login; a running service whose unit or code changed restarted, waiting until it answers; one that does not run never started; one failing never stops the others), with a record per service (`service.Update`); `insthub service update [NAME ...] [--check] [--json]`; `insthub service list` says what is out of date, and `insthub list --json` gives each server's reasons; the window's **Update** (a server's page and card) and **Update all** (the Servers page, one question that says what restarts), and a Unit row on a service's page; the window and `insthub mcp` say when their own code changed since they started (`extensions.outdated_here`) | `service.py`, `cli.py`, `extensions.py`, `manager.py`, `pages.py`, `mcp.py` | small |
 | 14 | **Done.** Recipes as Python functions (a TOML format of steps was tried first and dropped): your recipes folder and `[extension] recipes` in manifests (a recipe that cannot be used leaves the rest usable; a manifest with only recipes needs no Python), read with `ast` and never imported to list or check them; every device asked before a recipe runs; each run in a program of its own, with its Python, its output streamed, and Stop; `insthub run` (with `--dry-run`, and asking before what is dangerous), `insthub recipes`, and `insthub check FILE.py`; the window's **Recipes** page, the device page's **Recipes** tab and **Save as recipe...**; recipes in the agents' `describe`, and an eighth tool, `run_recipe`, which refuses a recipe with a problem or something dangerous; `examples/sim_recipes.py` for the simulated instruments | new module, `extensions.py`, `cli.py`, `pages.py`, `manager.py`, `mcp.py` | medium |
+| 15 | **Done.** [Code and TOML editors](#code-and-toml-editors) in the window: `editor.py` (`CodeEdit` and `CodeLine`: Pygments colours, line numbers, VS Code's keys, a find bar, a popup) and `complete.py` (what is offered and what is wrong, from `describe()`, insthub's API and config's keys, with no Qt); a recipe's code changed in place and saved only over the version read (`recipes.stamp`, `write_source`, `write_span`; `Names` for its devices), Run saving first, a bar when the file changes on disk, and a question before edits are left (`Manager.ask_unsaved`); a window per file for recipes files, server configs and `devices.toml`, with a restart offered after a server's file is saved; **New recipe file...**; the New server dialog's "more keys" and preview; completions in the Commands tab; Pygments in the `gui` extra | new modules, `recipes.py`, `pages.py`, `forms.py`, `controls.py`, `manager.py` | medium |
 
 Only when a real need shows up:
 
@@ -998,6 +1180,9 @@ Only when a real need shows up:
 - **Entry points**, **panels inside the window**, **shared contracts**
   (`implements = ["spectrum_analyzer/1"]`, once two vendors share one UI) and
   **hardware matching** for the New server dialog.
+- For the code editors: **jedi**, **colours for output and logs**, and
+  **stubs and a schema for outside editors** (see [later
+  steps](#later-steps)).
 
 ## What we learned from other projects
 
@@ -1069,3 +1254,12 @@ pulse sequencer.
 6. **Windows and macOS**: finding extensions and starting programs is
    portable, but services are systemd only. What should `insthub service` use
    there (see [Windows](running-servers.md#windows))?
+7. **The code editors on real desktops**: their popups were tried only on
+   Qt's offscreen platform. Where a popup shows and who has the keyboard on
+   Wayland (where Pyzo's editor reports its completion popup failing with Qt
+   6, which is why insthub's popup is a tooltip window), X11 and Windows, the fixed-pitch font on
+   Windows, and input methods are not checked. Who tries them, on which lab
+   PCs?
+8. **jedi and linters in the editors**: should jedi come in the `gui`
+   extra, in an `editor` extra of its own, or not at all? Should pyflakes, or
+   ruff, mark unused and undefined names where it is installed?

@@ -2,8 +2,10 @@
 them, checked against their devices, and run here or in a process of their own (see
 docs/design.md#recipes); then `insthub run`, `insthub recipes`, `insthub check FILE.py` and the
 agents' run_recipe.  The window's recipes are tested in test_manager.py."""
+import copy
 import json
 import os
+import pickle
 import signal
 import textwrap
 import threading
@@ -13,7 +15,7 @@ import numpy as np
 import pytest
 
 import insthub
-from insthub import cli, extensions, mcp, recipes, render
+from insthub import cli, extensions, mcp, recipes, render, tomlfile
 from insthub.recipes import RecipeError
 
 LAB = '''\
@@ -101,6 +103,9 @@ def test_what_cannot_be_used_leaves_the_rest_usable():
     write("_private.py", "def hidden():\n    pass\n")
     found, problems = recipes.available()
     assert len(problems) == 1 and "broken.py:1:" in problems[0] and "none of its recipes can be used" in problems[0]
+    broken = problems[0]  # (its parts too, as the window links to it)
+    assert (broken.file, broken.line, broken.unusable) == (recipes.folder() / "broken.py", 1, True)
+    assert broken == f"{broken.file}:1: {broken.message}" and broken.message.startswith("invalid syntax")
     found = by_name(found)
     assert set(found) == {"bad", "later", "good"}
     assert "'units' is not one of unit, min, max, step, choices, doc; did you mean 'unit'?" in found["bad"].error
@@ -110,6 +115,10 @@ def test_what_cannot_be_used_leaves_the_rest_usable():
         recipes.find("bad")
     problems, notes = recipes.check_file(recipes.folder() / "lab.py")
     assert len(problems) == 2 and any("*rest stays empty" in n for n in notes)
+    assert [(p.line, p.unusable, p.message.split(":")[0]) for p in problems] == [(4, False, "recipe bad"),
+                                                                                (7, False, "recipe later")]
+    assert pickle.loads(pickle.dumps(problems[0])).line == 4 and copy.deepcopy(problems[0]).message == \
+        problems[0].message
 
 
 def test_a_recipe_is_found_by_its_name_its_file_s_or_a_path(tmp_path):
@@ -483,7 +492,8 @@ def test_recipes_that_another_user_may_change_are_not_run():
     found, problems = recipes.available()
     assert [r.name for r in found] == ["other"]
     said = f"{path}: insthub runs none of its recipes, since every user may change {path} (chmod o-w {path})"
-    assert problems == [said]
+    assert problems == [said] and (problems[0].file, problems[0].line, problems[0].unusable) == \
+        (path, None, True)
     path.chmod(0o644)
     recipes.folder().chmod(0o777)
     found, problems = recipes.available()
@@ -1084,3 +1094,253 @@ def test_a_recipe_an_agent_runs_is_stopped_when_its_request_is_cancelled_or_the_
         if (folder / "started").exists():
             assert (folder / "stopped").exists(), how  # (its finally block ran)
     assert tools._runs == {}
+
+
+# ---------------------------------------------------------------- the window's editors: writing a file back
+def test_an_editor_s_text_is_written_back_as_the_file_was_bom_line_ends_and_mode_kept():
+    path = recipes.folder() / "lab.py"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"\xef\xbb\xbf" + "def café():\r\n    return 1\r\n".encode())
+    path.chmod(0o640)
+    stamp = recipes.stamp(path)
+    assert stamp == (path.stat().st_mtime_ns, path.stat().st_size) and recipes.stamp(path.with_name("no.py")) is None
+    new = recipes.write_source(path, "def café():\n    return 'crème'\n", stamp)  # (an editor's: \n)
+    assert path.read_bytes() == b"\xef\xbb\xbf" + "def café():\r\n    return 'crème'\r\n".encode()
+    assert new == recipes.stamp(path) and path.stat().st_mode & 0o777 == 0o640
+    assert recipes.run("café") == "crème"
+    assert [p.name for p in path.parent.iterdir()] == ["lab.py"]  # (no temporary file left)
+    latin = path.with_name("latin.py")  # a coding line: its encoding
+    latin.write_bytes("# -*- coding: latin-1 -*-\ndef f():\n    return 'é'\n".encode("latin-1"))
+    recipes.write_source(latin, "# -*- coding: latin-1 -*-\ndef f():\n    return 'éè'\n", recipes.stamp(latin))
+    assert latin.read_bytes() == "# -*- coding: latin-1 -*-\ndef f():\n    return 'éè'\n".encode("latin-1")
+    with pytest.raises(ValueError, match="cannot be written in iso-8859-1"):
+        recipes.write_source(latin, "# -*- coding: latin-1 -*-\nx = '€'\n", recipes.stamp(latin))
+    assert "éè" in latin.read_bytes().decode("latin-1")
+
+
+def test_an_editor_s_text_is_not_written_over_a_file_changed_since_it_was_read():
+    path = write("lab.py", "def a():\n    return 1\n")
+    stamp = recipes.stamp(path)
+    path.write_text("def a():\n    return 22\n")  # (someone else, meanwhile)
+    with pytest.raises(recipes.ChangedOnDisk, match=r"^lab.py changed on disk \(since it was read\): no"):
+        recipes.write_source(path, "def a():\n    return 3\n", stamp)
+    with pytest.raises(recipes.ChangedOnDisk, match="lab.py changed on disk"):
+        recipes.write_span(path, 2, 2, "    return 3", stamp)
+    assert issubclass(recipes.ChangedOnDisk, ValueError)
+    assert path.read_text() == "def a():\n    return 22\n"
+    with pytest.raises(ValueError, match=r"changed on disk \(a file of that name was made meanwhile\)"):
+        recipes.write_source(path, "x = 1\n", None)  # (None: a new file)
+    gone = path.with_name("gone.py")
+    with pytest.raises(ValueError, match=r"gone.py changed on disk \(it is not there any more\)"):
+        recipes.write_source(gone, "x = 1\n", (1, 2))
+    assert not gone.exists()
+    fresh = recipes.folder() / "sub" / "new.py"  # a new file (and its folder): as open() makes it
+    stamp = recipes.write_source(fresh, "def new():\n    return 'new'\n", None)
+    assert stamp == recipes.stamp(fresh) and fresh.read_text() == "def new():\n    return 'new'\n"
+    assert fresh.stat().st_mode & 0o777 == 0o666 & ~tomlfile._umask()
+
+
+def test_a_recipe_s_lines_are_written_back_into_its_file_as_they_are_shown():
+    path = write("lab.py", '"""Lab."""\nimport insthub\n\n\n@recipe(dangerous=True)\ndef a():\n    return 1\n\x0c\n'
+                           "def b():\n    return 2\n")
+    found = by_name(recipes.read_file(path)[0])
+    assert found["a"].span == (5, 7) and found["b"].span == (9, 10)
+    assert found["b"].source() == "def b():\n    return 2"  # (a form feed is no line end to Python)
+    stamp = recipes.stamp(path)
+    stamp = recipes.write_span(path, *found["a"].span, "def a(x=1):\n    return x\n", stamp)  # (\n at the end: ends it)
+    assert path.read_text() == ('"""Lab."""\nimport insthub\n\n\ndef a(x=1):\n    return x\n\x0c\n'
+                                "def b():\n    return 2\n")
+    stamp = recipes.write_span(path, 8, 9, "def b():\n    y = 2\n    return y", stamp)  # (more lines than it had)
+    assert path.read_text().endswith("\x0c\ndef b():\n    y = 2\n    return y\n")
+    stamp = recipes.write_span(path, 5, 7, "", stamp)  # "": the lines go
+    assert path.read_text() == '"""Lab."""\nimport insthub\n\n\ndef b():\n    y = 2\n    return y\n'
+    with pytest.raises(ValueError, match="lab.py has no lines 7 to 12"):
+        recipes.write_span(path, 7, 12, "x = 1", stamp)
+    crlf = write("crlf.py", "")
+    crlf.write_bytes(b"\xef\xbb\xbfdef c():\r\n    return 1\r\n\r\ndef d():\r\n    return 2\r\n")
+    recipes.write_span(crlf, 4, 5, "def d():\n    return 4", recipes.stamp(crlf))
+    assert crlf.read_bytes() == b"\xef\xbb\xbfdef c():\r\n    return 1\r\n\r\ndef d():\r\n    return 4\r\n"
+
+
+def test_a_recipe_s_lines_written_back_leave_every_other_line_end_as_it_was():
+    mixed = write("mixed.py", "")  # (a Windows editor and a Linux tool both touched it)
+    mixed.write_bytes(b"import insthub\n\r\ndef a():\r\n    return 1\r\n\r\ndef b():\n    return 2\r\n")
+    recipes.write_span(mixed, 3, 4, "def a():\n    return 10\n", recipes.stamp(mixed))
+    assert mixed.read_bytes() == b"import insthub\n\r\ndef a():\r\n    return 10\r\n\r\ndef b():\n    return 2\r\n"
+    recipes.write_span(mixed, 6, 7, "def b():\n    x = 3\n    return x", recipes.stamp(mixed))
+    assert mixed.read_bytes() == b"import insthub\n\r\ndef a():\r\n    return 10\r\n\r\ndef b():\n    x = 3\n" \
+                                 b"    return x\r\n"                      # (each new line: the end of the first)
+    old_mac = write("mac.py", "")
+    old_mac.write_bytes(b"def a():\r    return 1\r\rdef b():\r    return 2\r")
+    recipes.write_span(old_mac, 1, 2, "def a():\n    return 3", recipes.stamp(old_mac))
+    assert old_mac.read_bytes() == b"def a():\r    return 3\r\rdef b():\r    return 2\r"  # (its last line end too)
+    plain = write("plain.py", "def a():\n    return 1\n")                # lines put before the last one, ""
+    recipes.write_span(plain, 3, 2, "\ndef b():\n    return 2", recipes.stamp(plain))
+    assert plain.read_text() == "def a():\n    return 1\n\ndef b():\n    return 2\n"
+    no_end = write("no_end.py", "def a():\r\n    return 1")
+    recipes.write_span(no_end, 3, 2, "x = 1", recipes.stamp(no_end))  # (after a last line with no end: it gets one)
+    assert no_end.read_bytes() == b"def a():\r\n    return 1\r\nx = 1"
+    for text, first, last, new in (("a\nb\nc\n", 2, 2, "B"), ("a\nb\nc", 3, 3, "C\n"), ("a\nb\n", 1, 0, "z"),
+                                   ("a\nb\nc\n", 1, 3, ""), ("a\nb", 2, 2, ""), ("a\n", 1, 2, "x\ny")):
+        path = write("lf.py", text)  # (a file of \n only: as "\n".join() of its lines would be)
+        lines = text.split("\n")
+        recipes.write_span(path, first, last, new, recipes.stamp(path))
+        want = "\n".join([*lines[:first - 1], *(new.removesuffix("\n").split("\n") if new else []), *lines[last:]])
+        assert path.read_text() == want, (text, first, last, new)
+
+
+def test_what_was_read_of_a_file_is_read_again_once_an_editor_wrote_it():
+    path = write("lab.py", "def a():\n    return 1\n")
+    assert [r.name for r in recipes.available()[0]] == ["a"]
+    before = path.stat()
+    recipes.write_source(path, "def b():\n    return 2\n", recipes.stamp(path))  # (the same size)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))  # (and the same time: a coarse clock)
+    assert recipes.stamp(path) == (before.st_mtime_ns, before.st_size)
+    assert [r.name for r in recipes.available()[0]] == ["b"] and recipes.run("b") == 2
+
+
+def test_an_editor_writes_through_its_own_links_only_and_not_a_read_only_file(tmp_path, monkeypatch):
+    real = tmp_path / "repo" / "lab.py"
+    real.parent.mkdir()
+    real.write_text("def a():\n    return 1\n")
+    link = recipes.folder() / "lab.py"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(real)
+    recipes.write_source(link, "def a():\n    return 2\n", recipes.stamp(link))  # this user's link: followed
+    assert link.is_symlink() and real.read_text() == "def a():\n    return 2\n"
+    lstat = os.lstat
+
+    def made_by_another(path, *a, **kw):  # as if another user had made the link
+        st = lstat(path, *a, **kw)
+        if os.path.abspath(path) != str(link):
+            return st
+        return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, st.st_uid + 4242, st.st_gid,
+                               st.st_size, int(st.st_atime), int(st.st_mtime), int(st.st_ctime)))
+
+    monkeypatch.setattr(os, "lstat", made_by_another)
+    for write_back in (lambda: recipes.write_source(link, "x = 1\n", recipes.stamp(link)),
+                       lambda: recipes.write_span(link, 1, 1, "x = 1", recipes.stamp(link))):
+        with pytest.raises(PermissionError, match="made by another user"):
+            write_back()
+    monkeypatch.undo()
+    assert real.read_text() == "def a():\n    return 2\n"
+    real.chmod(0o444)
+    try:
+        if os.access(real, os.W_OK):
+            pytest.skip("root may write anything")
+        with pytest.raises(PermissionError, match="read-only"):
+            recipes.write_source(link, "x = 1\n", recipes.stamp(link))
+        assert real.read_text() == "def a():\n    return 2\n" and sorted(p.name for p in real.parent.iterdir()) == \
+            ["lab.py"]
+    finally:
+        real.chmod(0o644)
+
+
+def test_any_file_s_text_is_read_and_written_back_by_its_kind():
+    toml = recipes.folder() / "lab.toml"
+    toml.parent.mkdir(parents=True)
+    toml.write_bytes(b'[a]\r\nx = "\xc3\xa9"\r\n')
+    stamp, text = recipes.read_text(toml)
+    assert stamp == recipes.stamp(toml) and text == '[a]\r\nx = "é"\r\n'  # (UTF-8, its own line ends)
+    stamp = recipes.write_text(toml, '[a]\r\nx = "è"\r\n', stamp)  # (CodeEdit.text_for_save: those it had)
+    assert toml.read_bytes() == '[a]\r\nx = "è"\r\n'.encode() and stamp == recipes.stamp(toml)
+    stamp = recipes.write_text(toml, '[a]\nx = "è"\n', stamp)  # (not Python: the line ends of the text)
+    assert toml.read_bytes() == '[a]\nx = "è"\n'.encode() and stamp == recipes.stamp(toml)
+    py = write("lab.py", "")
+    py.write_bytes(b"\xef\xbb\xbfdef a():\r\n    return 1\r\n")
+    stamp, text = recipes.read_text(py)
+    assert text == "def a():\n    return 1\n"  # (as Python reads it)
+    recipes.write_text(py, "def a():\r\n    return 2\r\n", stamp)  # (\r\n or \n: the same)
+    assert py.read_bytes() == b"\xef\xbb\xbfdef a():\r\n    return 2\r\n"
+    with pytest.raises(recipes.ChangedOnDisk, match=r"lab.toml changed on disk \(a file of that name was"):
+        recipes.write_text(toml, "x = 1\n", None)
+    new = recipes.folder() / "new.toml"
+    assert recipes.write_text(new, "x = 1\r\n", None) == recipes.stamp(new)
+    assert new.read_bytes() == b"x = 1\r\n"  # (a new file: as the text has them)
+    assert recipes.encode_text(py, "x = 'é'\r\n") == "x = 'é'\r\n".encode()
+    first = b"a = 0\r\nb = 1\nc = 2\n"  # (its first line ends with \r\n: every line does then)
+    assert recipes.encode_text(py, "x = 1\ny = 2\n", first) == b"x = 1\r\ny = 2\r\n"
+    assert recipes.encode_text(py, "x = 1\r\ny = 2\n", first) == b"x = 1\r\ny = 2\r\n"
+    later = b"a = 0\nb = 1\r\nc = 2\r\n"  # (its first line ends with \n: the text's own line ends)
+    assert recipes.encode_text(py, "x = 1\ny = 2\n", later) == b"x = 1\ny = 2\n"
+    assert recipes.encode_text(toml, "x = 1\n", first) == b"x = 1\n"  # (not Python: as the text has them)
+
+
+def test_a_file_changed_while_it_is_written_back_is_not_written_over(monkeypatch):
+    path = write("lab.toml", "x = 1\n")
+    stamp = recipes.stamp(path)
+    real = recipes.encode_text
+
+    def meanwhile(*args):  # (someone else writes it after it was read, before it is replaced)
+        path.write_text("x = 22\n")
+        return real(*args)
+
+    monkeypatch.setattr(recipes, "encode_text", meanwhile)
+    with pytest.raises(recipes.ChangedOnDisk, match=r"lab.toml changed on disk \(since it was read\)"):
+        recipes.write_text(path, "x = 3\n", stamp)
+    assert path.read_text() == "x = 22\n" and [p.name for p in path.parent.iterdir()] == ["lab.toml"]
+
+
+def test_a_recipe_s_lines_are_read_with_it_and_code_is_added_at_the_end():
+    path = write("lab.py", "import insthub\n\n\ndef a():\n    return 1\n\n\ndef b():\n    return 2\n\n\n")
+    read = recipes.read_span(path, "b")
+    assert (read.stamp, read.recipe.name, read.recipe.span) == (recipes.stamp(path), "b", (8, 9))
+    assert read.text == "def b():\n    return 2" and read.before + read.text + read.after == path.read_text()
+    assert read.before.endswith("return 1\n\n\n") and read.after == "\n\n\n"
+    assert recipes.read_span(path, "nosuch") is None and recipes.read_span(path.parent / "x.py", "a") is None
+    held = recipes.read_span(path, "renamed", (4, 5))  # (lines: the recipe whose def is in them)
+    assert held.recipe.name == "a" and held.text == "def a():\n    return 1"
+    assert recipes.read_span(path, "a", (2, 3)).recipe is None
+    first, stamp = recipes.append_source(path, "def c():\n    return 3\n", read.stamp)
+    assert path.read_text().endswith("    return 2\n\n\ndef c():\n    return 3\n") and first == 12
+    assert stamp == recipes.stamp(path) and recipes.read_span(path, "c").recipe.line == first
+    with pytest.raises(recipes.ChangedOnDisk):
+        recipes.append_source(path, "def d():\n    pass\n", read.stamp)
+    empty = write("empty.py", "")
+    assert recipes.append_source(empty, "def e():\n    pass", recipes.stamp(empty))[0] == 1
+    assert empty.read_text() == "def e():\n    pass\n"
+
+
+def test_what_keeps_an_editor_from_writing_a_file_back(tmp_path):
+    path = write("lab.py", "def a():\n    pass\n")
+    assert recipes.edit_blocker(path) == ""
+    path.chmod(0o666)
+    assert recipes.edit_blocker(path).startswith("every user may change")
+    assert recipes.edit_blocker(path, others=False) == ""  # (a server's file, say)
+    path.chmod(0o444)
+    try:
+        if os.access(path, os.W_OK):
+            pytest.skip("root may write anything")
+        assert recipes.edit_blocker(path) == "lab.py is read-only for you"
+    finally:
+        path.chmod(0o644)
+    assert recipes.origin_of(path) == (recipes.YOURS, None)
+    for other in (write("_private.py", ""), tmp_path / "lab.py", recipes.folder() / "gone.py",
+                  write("notes.txt", "")):
+        assert recipes.origin_of(other) is None, other
+
+
+def test_the_names_of_a_tree_are_read_as_check_reads_a_file():
+    import ast
+
+    tree = ast.parse('import insthub as ih\nfrom insthub import device as d\nlab = ih.device("sa")\n\n'
+                     'def f(lab):\n    s = d("synth")\n    return s.with_timeout(1)\n')
+    names = recipes.Names(tree)
+    f = tree.body[-1]
+    assert (names.insthub, names.device_funcs) == ({"ih"}, {"d"})
+    assert names.bindings() == {"lab": "sa"} and names.bindings(f) == {"s": "synth"}  # (its lab: a parameter)
+    assert names.device_of(f.body[-1].value, f) == "synth" and names.device_of(f.body[-1].value) is None
+    assert [n.name for n in names.statements() if isinstance(n, ast.FunctionDef)] == ["f"]
+    call = tree.body[2].value.func
+    assert recipes.is_device_function(call, {"ih"}, ()) and not recipes.is_device_function(call, {"x"}, ())
+    assert recipes.is_device_function(f.body[0].value.func, (), {"d"})
+
+
+def test_a_parameter_s_default_and_annotation_are_as_the_file_writes_them():
+    path = write("lab.py", "")
+    path.write_bytes('def a(z="é", y: float=\t2.50,\r\n      x: "dict[str,  int]" = {"é":\r\n'
+                     "        1e3}):\r\n    pass\r\n".encode())  # (columns count bytes: after an é, one more)
+    params = recipes.read_file(path)[0][0].params
+    assert (params["x"].annotation, params["x"].default_text) == ('"dict[str,  int]"', '{"é":\n        1e3}')
+    assert (params["y"].annotation, params["y"].default_text, params["y"].default) == ("float", "2.50", 2.5)
+    assert params["z"].default_text == '"é"'

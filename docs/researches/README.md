@@ -1,8 +1,9 @@
 # Research notes
 
 This folder holds what we learned from eleven other lab-control projects
-before designing insthub's extensions. It is for people and AI agents who
-change insthub. The decisions are not here: they live in [the
+before designing insthub's extensions, and one later note on the tools for
+the window's code editors. It is for people and AI agents who change
+insthub. The decisions are not here: they live in [the
 design](../design.md). These notes give the evidence behind them.
 
 ## Why we did it
@@ -67,6 +68,16 @@ extension has [two
 halves](../design.md#two-halves-each-where-its-libraries-are), joined by the
 bus.
 
+## Other notes
+
+Notes on libraries and tools rather than lab-control projects. They have the
+same two readings, a study and a check, and the same rule: the evidence
+here, the decision in the design.
+
+| Topic | What was compared | Main takeaway for insthub | Note |
+|---|---|---|---|
+| Code and TOML editors | QScintilla, an editor of insthub's own on `QPlainTextEdit` with Pygments, Monaco and CodeMirror in Qt WebEngine; jedi, language servers and insthub's own completion (November 2026, at commit `8e93761`) | Write the editor on plain Qt, coloured by Pygments: it works with any binding and stays light. What makes it feel like VS Code is completion only insthub can give (a device's commands from `describe()`), which no general engine sees. | [code-editors.md](code-editors.md) |
+
 ## Where the decisions live
 
 | Question | In the design |
@@ -75,10 +86,11 @@ bus.
 | What an extension is | [extensions](../design.md#extensions) |
 | What we built first, and what comes next | [the plan, in order](../design.md#the-plan-in-order) |
 | Ideas we turned down, with reasons | [ideas we decided against](../design.md#ideas-we-decided-against) |
+| Which editor the window's code boxes are, and why | [code and TOML editors](../design.md#code-and-toml-editors) |
 | What is still undecided | [open questions](../design.md#open-questions) |
 
-Steps 1 to 6 of the plan are done. Extensions themselves (manifests, then
-starting UIs: steps 7 and 8) are not built yet.
+Steps 1 to 15 of the plan are done, extensions among them (manifests, then
+starting UIs: steps 7 and 8).
 
 If a note and the design disagree, the design wins: it holds the decisions,
 and the notes only the evidence. To add a note, keep the shape above, cite only lines you have opened

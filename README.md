@@ -115,8 +115,8 @@ pip install "insthub @ git+https://github.com/tim4431/insthub"
 
 That needs only `numpy` and `msgpack`. Then, once, the `insthub` command for
 yourself, in every folder: for the window, the command line and AI agents. The
-extras add Qt for the window and live plots (`gui`) and matplotlib for the
-plots agents get (`mcp`):
+extras add Qt for the window and live plots, and Pygments for the colours of
+its code (`gui`), and matplotlib for the plots agents get (`mcp`):
 
 ```bash
 uv tool install "insthub[gui,mcp] @ git+https://github.com/tim4431/insthub"    # or, from a checkout you work on:
@@ -162,7 +162,9 @@ port = "/dev/ttyUSB0"               # passed to its constructor
 Start it with `insthub serve lab.toml`. You do not even have to write the
 file: in `insthub gui`, **Add → New server...** writes it for you, reading the
 arguments your driver takes from its source, and **⋯ → Edit lab.toml...**
-changes it later, keeping your comments. [Adding an instrument](docs/adding-a-device.md)
+changes it later, keeping your comments. **⋯ → Open lab.toml as text** edits
+all of it in the window, in colour, with insthub's keys and your driver's
+arguments offered as you type. [Adding an instrument](docs/adding-a-device.md)
 walks through it step by step, with every key of the file.
 
 **Or as a device of its own**, in one file:
@@ -214,10 +216,12 @@ you list:
   plots or a window its extension provides, or **Pause** it: everything
   stays off the instrument until you resume it, while you use it by hand.
 - **Servers**: start, stop and restart them, read their logs, choose whether
-  each starts at login, edit their config, and see which programs are
-  connected, and which servers run older code than their folders hold;
-  **Update** (or **Update all**) loads the new code.
-- **Recipes**: your recipes, each with its code, **Run** and **Stop**. A
+  each starts at login, edit their config (in a form, or as text), and see
+  which programs are connected, and which servers run older code than their
+  folders hold; **Update** (or **Update all**) loads the new code.
+- **Recipes**: your recipes, each with **Run**, **Stop** and its code, which
+  you change and save in place, in colour, with your devices' commands
+  offered as you type (or a whole file of them, in a window of its own). A
   device's page lists those that use it, and **Save as recipe...** keeps a
   command you just ran as one.
 - **Add**: write the config of a new server by picking its drivers (or the
@@ -291,6 +295,8 @@ insthub/
   recipes.py    recipes: Python functions you keep, read without running them, run by name
   qt.py         helpers for Qt GUIs             viewer.py   the generic live viewer
   controls.py   a device's settings and commands, for the window and for panels
+  editor.py     the window's code boxes: colours, line numbers, completions
+  complete.py   what they offer and underline (no Qt)
   mcp.py        insthub mcp: the bus for AI agents
   render.py     results as JSON plus files and plots, for agents
   manager.py    insthub gui: the window (refreshing, navigation, actions), the tray icon

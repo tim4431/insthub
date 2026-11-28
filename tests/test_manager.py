@@ -17,10 +17,13 @@ import pytest
 
 pytest.importorskip("insthub.qt", exc_type=ImportError)  # needs a Qt binding
 
+from qt_helpers import QTest, active, at_end, key, offered, spin, type_text
+
 import insthub  # noqa: E402
 from insthub import (  # noqa: E402
     cli,
     config,
+    editor,
     extensions,
     forms,
     inventory,
@@ -35,38 +38,23 @@ from insthub import (  # noqa: E402
 )
 from insthub import widgets as ui  # noqa: E402
 
-
-def spin(seconds, until=lambda: False):
-    app = qt.application()
-    end = time.monotonic() + seconds
-    while time.monotonic() < end and not until():
-        app.processEvents()
-        time.sleep(0.01)
-    return until()
-
-
-@pytest.fixture(autouse=True)
-def no_real_services(monkeypatch):
-    """Not the services installed on this computer: a test that needs some gives its own."""
-    monkeypatch.setattr(service, "units", list)
-
-
-@pytest.fixture(autouse=True)
-def settings(tmp_path):
-    """Qt settings (theme, tray choices) in a temporary folder, not the user's."""
-    settings = qt.QtCore.QSettings
-    settings.setPath(settings.Format.NativeFormat, settings.Scope.UserScope, str(tmp_path / "settings"))
-    yield
-    settings.setPath(settings.Format.NativeFormat, settings.Scope.UserScope,
-                     str(qt.QtCore.QStandardPaths.writableLocation(qt.QtCore.QStandardPaths.StandardLocation.ConfigLocation)))
+# Each test: Qt settings (theme, tray choices) in a temporary folder, and not the services installed on this
+# computer (a test that needs some gives its own).  The `window` fixture is conftest.py's.
+pytestmark = pytest.mark.usefixtures("qt_settings", "no_real_services")
 
 
 @pytest.fixture
-def window():
+def tray_window(monkeypatch, tmp_path):
+    """The window with its tray icon, so that closing it only hides it, ended (_shutdown) after the
+    test; its file to start at login in a folder of the test's own.  What the tray would tell is
+    kept in `window.told` instead, a (title, text) each."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     qt.application()
-    w = manager.Manager(refresh_ms=150)
-    yield w
-    w.close()
+    window = manager.Manager(refresh_ms=150, tray=True)
+    window.told = []
+    monkeypatch.setattr(window.tray, "showMessage", lambda title, text, *a: window.told.append((title, text)))
+    yield window
+    window._shutdown()
     spin(0.1)
 
 
@@ -503,16 +491,14 @@ def test_a_recipe_stopped_as_the_window_quits_finishes_its_cleanup(window):
         assert spin(10, job.done) and job.output() == "napping\nwaking\nwoken\n"
 
 
-def test_recipes_started_here_are_stopped_when_the_program_ends_from_the_tray(monkeypatch, tmp_path):
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+def test_recipes_started_here_are_stopped_when_the_program_ends_from_the_tray(tray_window):
+    window = tray_window
     write_recipes("lab.py", LAB_RECIPES)
     app = qt.application()
     guard = qt.QtCore.QTimer()                                               # (were the quit refused: never hang)
     guard.setSingleShot(True)
     guard.timeout.connect(lambda: app.exit(1))
     with insthub.Server("t", [sim.Loopback()]):
-        window = manager.Manager(refresh_ms=150, tray=True)
-        monkeypatch.setattr(window.tray, "showMessage", lambda *a: None)
         try:
             window.show()
             assert spin(5, lambda: word(window, "device", "local:t", "loopback") == "connected")
@@ -527,8 +513,6 @@ def test_recipes_started_here_are_stopped_when_the_program_ends_from_the_tray(mo
             assert window._closed and spin(10, job.done) and job.output() == "napping\nwaking\nwoken\n"
         finally:
             guard.stop()
-            window._shutdown()
-            spin(0.1)
 
 
 def test_a_recipe_that_uses_what_is_dangerous_asks_first(window, monkeypatch):
@@ -822,27 +806,794 @@ def test_the_recipes_page_lists_every_recipe_and_opens_nothing_by_itself(window,
     page.search.setText("nothing like it")
     assert not view.nothing.isHidden() and "nothing like it" in view.nothing.text()
     page.search.clear()
-    menus = []                                                               # a tile's menu
-    monkeypatch.setattr(qt.QtWidgets.QMenu, "exec",
-                        lambda menu, *a: menus.append([(x.text(), x.isEnabled()) for x in menu.actions()]))
-    view.recipe_menu(pages._key(view._recipes[0]), qt.QtCore.QPoint(0, 0))
-    assert menus == [[("Run", True), ("Open its file", True), ("Copy the command that runs it", True)]]
+    menu = view.menu_for(pages._key(view._recipes[0]))                       # a tile's menu
+    assert [(x.text(), x.isEnabled()) for x in menu.actions()] == [
+        ("Run", True), ("Open its file", True), ("Open in your editor", True), ("Copy the command that runs it", True)]
 
     view.choose("nap")                                                       # opened: it takes the page
     assert view.is_open() and page.header.isHidden() and view.head.back.text() == "All recipes"
     assert view.head.title.property("role") == "h1" and view.listing.isHidden()
     assert view.code.toPlainText().startswith("def nap(") and view.run_button.isEnabled()
     spin(0.3)
-    assert opened == [] and window._runs == []                               # nothing opened or run by itself
-    view.open_button.click()
+    assert opened == [] and window._runs == [] and window.file_editors == {}  # nothing opened or run by itself
+    view.open_button.click()                                                 # its file, in a window of its own
+    lab_file, = window.file_editors.values()
+    assert lab_file.path == recipes.folder() / "lab.py" and lab_file.isVisible()
+    assert lab_file.code.textCursor().blockNumber() + 1 == view.current().line  # (at the recipe)
+    lab_file.close()
     view.head.back.click()                                                   # back to the tiles
     assert not view.is_open() and not page.header.isHidden() and not view.listing.isHidden()
     page.folder_button.click()
     lab.name.click()                                                         # (a section's name opens its file)
-    assert opened == [recipes.folder() / "lab.py", recipes.folder(), recipes.folder() / "lab.py"]
+    assert [ed.path for ed in window.file_editors.values()] == [recipes.folder() / "lab.py"]
+    assert opened == [recipes.folder()]                                      # (only the folder: elsewhere)
     view.choose("tune")
     window.show_page("recipes")                                              # the sidebar: the tiles again
     assert not view.is_open() and not page.header.isHidden()
+
+
+def test_recipes_that_cannot_be_read_at_all_are_said_so_on_their_page(window, monkeypatch):
+    def unreadable(*args):
+        raise OSError("the disk is gone")
+
+    monkeypatch.setattr(recipes, "available", unreadable)                    # (in the worker that reads them)
+    window.show_page("recipes")
+    view = window.recipes_page.view
+    assert spin(5, lambda: "OSError: the disk is gone" in view.warning.text())
+    assert not view.notice.isHidden() and window.known_recipes() == ([], ["OSError: the disk is gone"])
+
+
+Qt = qt.QtCore.Qt
+CTRL = Qt.KeyboardModifier.ControlModifier
+
+
+def change(box, old, new):
+    """Change the first `old` in a code box to `new`, as an edit (one step to undo)."""
+    text = box.toPlainText()
+    at = text.index(old)
+    cursor = box.textCursor()
+    cursor.setPosition(at)
+    cursor.setPosition(at + len(old), qt.QtGui.QTextCursor.MoveMode.KeepAnchor)
+    cursor.beginEditBlock()
+    cursor.insertText(new)
+    cursor.endEditBlock()
+    box.setTextCursor(cursor)
+
+
+def cursor_after(box, text):
+    cursor = box.textCursor()
+    cursor.setPosition(box.toPlainText().index(text) + len(text))
+    box.setTextCursor(cursor)
+
+
+def open_recipe(window, name):
+    """A recipe opened on the Recipes page (its view)."""
+    window.show_page("recipes")
+    view = window.recipes_page.view
+    assert spin(5, lambda: name in view.tiles)
+    view.choose(name)
+    return view
+
+
+def test_a_recipe_s_code_is_changed_and_saved_into_its_file(window):
+    path = recipes.folder() / "lab.py"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"\xef\xbb\xbf" + LAB_RECIPES.replace("\n", "\r\n").encode())  # a BOM, and \r\n line ends
+    path.chmod(0o640)
+    view = open_recipe(window, "tune")
+    code = view.code
+    assert isinstance(code, editor.CodeEdit) and not code.isReadOnly() and code.isUndoRedoEnabled()
+    assert code.toPlainText().startswith("def tune(mhz: float = 1000") and "\r" not in code.toPlainText()
+    assert code._number(0) == "7" and code._number(3) == "10"               # the file's own line numbers
+    assert not view.save_button.isHidden() and not view.save_button.isEnabled()        # (Save: there, to edit)
+    assert "edited" not in view.code_caption.text() and not code.is_dirty()
+    assert view.code_caption.text().startswith("Code · lab.py, line 7 · your recipes") and window.unsaved() == []
+
+    change(code, "mhz: float = 1000", "mhz: float = 1500")                  # an edit: Save comes, and a mark
+    assert code.is_dirty() and view.save_button.isEnabled() and "edited" in view.code_caption.text()
+    assert window.unsaved() == [code] and code.accessibleName() == "The code of tune (lab.py)"
+    key(code, Qt.Key.Key_S, CTRL)                                            # Ctrl+S: written into its file
+    want = LAB_RECIPES.replace("mhz: float = 1000", "mhz: float = 1500")
+    assert path.read_bytes() == b"\xef\xbb\xbf" + want.replace("\n", "\r\n").encode()  # (all else as it was)
+    assert path.stat().st_mode & 0o777 == 0o640
+    assert not code.is_dirty() and not view.save_button.isEnabled() and "edited" not in view.code_caption.text()
+    assert view.tiles["tune"].view.chips == ("mhz=1500", "dbm=0")           # its tile and parameters, at once
+    assert view.params.control("mhz").value() == 1500 and "Saved lab.py" in window.toast.text()
+    assert code.document().isUndoAvailable()                                 # (what was done can still be undone)
+
+    change(code, "def tune(", "def retune(")                                 # renamed: open under its new name
+    code.saveRequested.emit()
+    assert view.is_open() and view.current().name == "retune" and view.head.title.text() == "retune"
+    assert "retune" in view.tiles and "tune" not in view.tiles and code.toPlainText().startswith("def retune(")
+
+    change(code, "dbm: float = 0)", "/, dbm: float = 0)")                    # what `insthub check` says, on its line
+    assert view.save() and code.toPlainText().startswith("def retune(mhz: float = 1500, /, dbm")
+    assert [(p.line, p.severity) for p in code._problems] == [(1, "error")]  # (line 7 of the file: the def's)
+    assert "cannot be given by name" in code._problems[0].message and not view.run_button.isEnabled()
+    change(code, "synth.power = dbm", "synth.power = = dbm")                 # not Python: marked as typed
+    code.check_now()
+    assert [(p.line, p.severity) for p in code._problems] == [(7, "error")]
+    code.undo()                                                              # (back to what was saved)
+    assert not code.is_dirty()
+    change(code, "1500, /, dbm", "1500, dbm")
+    assert view.save() and code._problems == [] and view.run_button.isEnabled()
+    assert path.read_bytes() == b"\xef\xbb\xbf" + want.replace("def tune(", "def retune(").replace("\n", "\r\n").encode()
+
+
+def test_edits_are_never_replaced_when_the_file_changes_on_disk(window, monkeypatch):
+    path = write_recipes("lab.py", LAB_RECIPES)
+    view = open_recipe(window, "tune")
+    code = view.code
+    change(code, "synth.power = dbm", "synth.power = dbm + 1")
+    path.write_text("# a line more above\n" + LAB_RECIPES)                  # another part of the file changed
+    assert spin(5, lambda: code._number(0) == "8") and view.disk.isHidden()  # meanwhile: its lines are followed
+    assert "dbm + 1" in code.toPlainText() and code.is_dirty()
+    so = "# a line more above\n" + LAB_RECIPES.replace("It says where it is.", "It says so.")
+    path.write_text(so)                                                      # its own lines changed by another
+    assert spin(5, lambda: not view.disk.isHidden())                         # editor: said, and the edit kept
+    assert "dbm + 1" in code.toPlainText() and code.is_dirty() and "It says so." not in code.toPlainText()
+    assert view.disk.text.text().startswith("<b>lab.py</b> changed on disk.")
+    looks, reads, read, look = [], [], pages._read_code, view._refresh_code
+    monkeypatch.setattr(pages, "_read_code", lambda r: reads.append(r) or read(r))
+    monkeypatch.setattr(view, "_refresh_code", lambda *a, **k: looks.append(1) or look(*a, **k))
+    assert spin(2, lambda: len(looks) >= 3) and reads == []                 # (that version is not read again
+    monkeypatch.setattr(pages, "_read_code", read)                          # at each render)
+    monkeypatch.delattr(view, "_refresh_code")
+    assert not view.save()                                                   # a save writes nothing then
+    assert "lab.py changed on disk" in view.status.text() and "dbm + 1" not in path.read_text()
+    view.disk.reload.click()                                                 # Reload: the file's version
+    assert not code.is_dirty() and "dbm + 1" not in code.toPlainText() and view.disk.isHidden()
+    assert "It says so." in code.toPlainText()
+    assert code._number(0) == "8" and view.code_caption.text().startswith("Code · lab.py, line 8")
+
+    change(code, "synth.power = dbm", "synth.power = dbm + 2")
+    path.write_text("# two lines more\n# above\n" + LAB_RECIPES)             # (its docstring as it was)
+    assert spin(5, lambda: not view.disk.isHidden())
+    view.disk.keep.click()                                                   # Keep mine: saving asks first
+    assert view.disk.isHidden() and code.is_dirty()
+    spin(0.4)
+    assert view.disk.isHidden()                                              # (and it is not said again)
+    asked = []
+    monkeypatch.setattr(window, "confirm", lambda title, *a: asked.append(title) and False)
+    assert not view.save() and "dbm + 2" not in path.read_text() and code.is_dirty()
+    monkeypatch.setattr(window, "confirm", lambda title, *a: asked.append(title) or True)
+    assert view.save() and asked == ["Save over lab.py?", "Save over lab.py?"]
+    assert path.read_text() == "# two lines more\n# above\n" + LAB_RECIPES.replace(
+        "It says where it is.", "It says so.").replace("synth.power = dbm", "synth.power = dbm + 2")
+    assert not code.is_dirty() and code._number(0) == "9"                   # (where the recipe is now)
+    path.write_text(LAB_RECIPES)                                             # changed while nothing is edited:
+    assert spin(5, lambda: code._number(0) == "7" and "dbm + 2" not in code.toPlainText())  # shown as it is
+    assert view.disk.isHidden() and not code.is_dirty()
+
+    change(code, "synth.power = dbm", "synth.power = dbm + 3")              # gone from its file meanwhile
+    path.write_text(LAB_RECIPES.replace("def tune(", "def retuned("))       # (renamed there): Keep mine, then
+    assert spin(5, lambda: not view.disk.isHidden())                         # Save, adds it at its end
+    view.disk.reload.click()
+    assert code.is_dirty() and window.toast.text() == "lab.py has no tune now: your code is kept (Keep mine, Save: " \
+        "at its end)"
+    view.disk.keep.click()
+    asked.clear()
+    assert view.save() and asked == ["Add tune to lab.py?"] and not code.is_dirty()
+    text = path.read_text()
+    assert text.startswith(LAB_RECIPES.replace("def tune(", "def retuned(")) and text.endswith(
+        "\n\n\ndef tune(mhz: float = 1000, dbm: float = 0):\n" + "".join(LAB_RECIPES.partition(
+            "def tune(mhz: float = 1000, dbm: float = 0):\n")[2].partition("\n\n\n")[0]).replace(
+            "synth.power = dbm", "synth.power = dbm + 3") + "\n")
+    first = text.split("\n").index("def tune(mhz: float = 1000, dbm: float = 0):") + 1
+    assert code._number(0) == str(first) and view.is_open() and view.current().name == "tune"
+    assert view.current().line == first
+
+
+def test_run_saves_the_code_first_and_runs_nothing_if_it_cannot(window):
+    path = write_recipes("lab.py", LAB_RECIPES)
+    with insthub.Server("t", [sim.SimSynth(), sim.Loopback()]):
+        assert spin(5, lambda: word(window, "device", "local:t", "synth") == "connected")
+        window.open_device("local:t", "synth")
+        tab = window.device_page.recipes
+        assert spin(5, lambda: "tune" in tab.tiles)
+        tab.choose("tune")
+        change(tab.code, '"tuned to {mhz} MHz"', '"now at {mhz} MHz"')
+        tab.run()                                                            # (a run reads the file)
+        assert not tab.code.is_dirty() and '"now at {mhz} MHz"' in path.read_text()
+        assert spin(20, lambda: "done in" in tab.status.text()), tab.output.toPlainText()
+        assert tab.output.toPlainText().startswith("now at 1000 MHz\n")
+
+        if os.name == "posix" and os.geteuid() != 0:                         # a save that fails: nothing runs
+            path.chmod(0o444)
+            change(tab.code, "now at", "then at")
+            runs = len(window._runs)
+            tab.run()
+            said = tab.output.toPlainText()
+            assert said.startswith("Nothing ran: it could not be saved first: the file is read-only"), said
+            assert tab.status.property("role") == "error" and len(window._runs) == runs and tab.code.is_dirty()
+            assert '"now at {mhz} MHz"' in path.read_text()
+            path.chmod(0o644)
+            tab.code.revert()
+
+
+def test_edits_not_saved_are_asked_about_before_they_are_left(window, monkeypatch):
+    path = write_recipes("lab.py", LAB_RECIPES)
+    asked, answer = [], ["cancel"]
+    monkeypatch.setattr(window, "_unsaved_choice",
+                        lambda boxes, why: asked.append((why, [b.accessibleName() for b in boxes])) or answer[0])
+    with insthub.Server("t", [sim.SimSynth(), sim.Loopback()]):
+        assert spin(5, lambda: word(window, "device", "local:t", "loopback") == "connected")
+        view = open_recipe(window, "tune")
+        window.show_page("devices")                                          # nothing to ask: nothing asked
+        assert asked == [] and window.pages.currentWidget() is window.devices_page
+        view = open_recipe(window, "tune")
+        change(view.code, "dbm: float = 0", "dbm: float = 3")
+        view.head.back.click()                                               # Cancel: each stays as it is
+        window.show_page("devices")
+        window.open_device("local:t", "synth")
+        window.quit()
+        assert [why for why, _ in asked] == ["close tune", "go to Devices", "open synth", "quit"]
+        assert asked[0][1] == ["The code of tune (lab.py)"]
+        assert view.is_open() and window.pages.currentWidget() is window.recipes_page and not window._closed
+        assert view.code.is_dirty() and not window._quitting
+
+        answer[0] = "discard"                                                # Discard: the file's version again
+        window.show_page("devices")
+        assert window.pages.currentWidget() is window.devices_page and not view.code.is_dirty()
+        assert "dbm: float = 3" not in view.code.toPlainText() and path.read_text() == LAB_RECIPES
+
+        view = open_recipe(window, "tune")                                   # Save: written, then it goes on
+        change(view.code, "dbm: float = 0", "dbm: float = 3")
+        answer[0] = "save"
+        window.show_page("servers")
+        assert window.pages.currentWidget() is window.servers_page and not view.code.is_dirty()
+        assert path.read_text() == LAB_RECIPES.replace("dbm: float = 0", "dbm: float = 3")
+
+        window.open_device("local:t", "loopback")                            # a device's page: Back and the
+        tab = window.device_page.recipes                                     # next device ask too
+        assert spin(5, lambda: "nap" in tab.tiles)
+        tab.choose("nap")
+        change(tab.code, "seconds: float = 60", "seconds: float = 6")
+        answer[0] = "cancel"
+        window.go_back()
+        window.open_device("local:t", "synth")
+        assert [why for why, _ in asked[-2:]] == ["go back", "open synth"]
+        assert window._selected() == ("device", "local:t", "loopback") and tab.is_open() and tab.code.is_dirty()
+        path.write_text(LAB_RECIPES + "\n")                                  # (the file changed, not nap: its
+        assert spin(5, lambda: tab._stamp == recipes.stamp(path)) and tab.disk.isHidden()  # lines are followed)
+        path.write_text(LAB_RECIPES.replace('"""Sleeps until', '"""Naps until'))  # (nap changed meanwhile: kept)
+        assert spin(5, lambda: not tab.disk.isHidden()) and tab.code.is_dirty()
+        answer[0] = "save"                                                   # a save that fails: it stays
+        window.open_device("local:t", "synth")
+        assert window._selected() == ("device", "local:t", "loopback") and tab.code.is_dirty()
+        answer[0] = "discard"
+        window.open_device("local:t", "synth")
+        assert window._selected() == ("device", "local:t", "synth") and not tab.is_open() and window.unsaved() == []
+
+
+def test_the_question_before_edits_are_left_is_save_discard_or_cancel(window):
+    write_recipes("lab.py", LAB_RECIPES)
+    view = open_recipe(window, "tune")
+    change(view.code, "dbm: float = 0", "dbm: float = 3")
+    buttons, said = qt.QtWidgets.QMessageBox.StandardButton, []
+
+    def answer(button):  # (in the question's own event loop)
+        box = next(w for w in qt.QtWidgets.QApplication.topLevelWidgets()
+                   if isinstance(w, qt.QtWidgets.QMessageBox) and w.isVisible())
+        said.append(box.text())
+        box.button(button).click()
+
+    for button, choice in ((buttons.Cancel, "cancel"), (buttons.Discard, "discard"), (buttons.Save, "save")):
+        qt.QtCore.QTimer.singleShot(0, lambda button=button: answer(button))
+        assert window._unsaved_choice([view.code], "quit") == choice
+    assert said[0] == "The code of tune (lab.py) has changes that are not saved.\n\nSave them before you quit?"
+    view.code.revert()
+
+
+def test_hiding_to_the_tray_keeps_edits_and_asks_nothing(tray_window, monkeypatch):
+    window = tray_window
+    write_recipes("lab.py", LAB_RECIPES)
+    monkeypatch.setattr(window, "_unsaved_choice", lambda *a: pytest.fail("asked"))
+    window.show()
+    view = open_recipe(window, "tune")
+    change(view.code, "dbm: float = 0", "dbm: float = 3")
+    window.close()                                                           # to the tray
+    assert window.isHidden() and not window._closed and view.code.is_dirty()
+    window.bring_up()
+    assert view.is_open() and "dbm: float = 3" in view.code.toPlainText()
+    view.code.revert()
+
+
+def test_quit_asks_only_of_what_it_can_save_and_shows_why_a_save_failed(tray_window, monkeypatch):
+    window = tray_window
+    path = write_recipes("lab.py", LAB_RECIPES)
+    asked = []
+    monkeypatch.setattr(window, "_unsaved_choice", lambda boxes, why: asked.append(why) or "save")
+    window.show()
+    dialog = forms.ServerDialog(window)                                      # a form's more keys: its own Save
+    at_end(dialog.extra, "lazy = true")                                      # and Cancel keep or drop them
+    assert dialog.extra.is_dirty() and window.unsaved() == []
+    dialog.extra.revert()
+    dialog.close()
+    view = open_recipe(window, "tune")
+    change(view.code, "dbm: float = 0", "dbm: float = 3")
+    window.close()                                                           # to the tray, the edit kept
+    path.write_text(LAB_RECIPES.replace("It says where it is.", "It says so."))  # (its lines, elsewhere)
+    window.quit()                                                            # Save: it fails; the window says why
+    assert asked == ["quit"] and not window._closed and window.isVisible() and view.code.is_dirty()
+    assert view.status.text().startswith("Not saved: lab.py changed on disk") and path.read_text() != LAB_RECIPES
+    view.code.revert()
+
+
+def test_code_not_saved_when_the_program_ends_without_asking_is_kept_and_offered(window, monkeypatch):
+    path = write_recipes("lab.py", LAB_RECIPES)
+    view = open_recipe(window, "tune")
+    change(view.code, "dbm: float = 0", "dbm: float = 4")
+    other = write_recipes("other.py", "def other():\n    return 1\n")
+    ed = window.edit_file(other, kind="recipes")
+    at_end(ed.code, "# more\n")
+    window._shutdown()                                                       # (SIGTERM, a log out: nobody asked)
+    kept = path.with_name(".lab.unsaved.py")
+    assert kept.read_text() == LAB_RECIPES.replace("dbm: float = 0", "dbm: float = 4") and path.read_text() == \
+        LAB_RECIPES                                                          # (the file as it would be saved)
+    assert kept.stat().st_mode & 0o777 == 0o600                              # (yours only)
+    assert other.with_name(".other.unsaved.py").read_text() == "def other():\n    return 1\n# more\n"
+    assert sorted(r.name for r in recipes.available()[0]) == ["broken", "nap", "other", "tune", "typo"]  # (no recipes)
+    assert window.settings.value("unsaved-copies").split("\n") == [str(kept), str(other.with_name(".other.unsaved.py"))]
+    view.code.revert()
+    asked = []
+    monkeypatch.setattr(manager.Manager, "confirm", lambda self, title, text, *a: asked.append((title, text)) or True)
+    again = manager.Manager(refresh_ms=150)                                  # the next start: offered
+    try:
+        assert spin(2, lambda: asked) and asked[0][0] == "Changes not saved" and str(kept) in asked[0][1]
+        assert {pages.FileEditor.key_of(kept), pages.FileEditor.key_of(other.with_name(".other.unsaved.py"))} \
+            <= set(again.file_editors)
+        assert again.settings.value("unsaved-copies") is None                # (asked once)
+    finally:
+        again.close()
+    third = manager.Manager(refresh_ms=150)
+    spin(0.2)
+    assert len(asked) == 1
+    third.close()
+
+
+def test_code_that_is_not_python_is_not_run_and_saved_only_with_a_word(window):
+    path = write_recipes("lab.py", LAB_RECIPES)
+    view = open_recipe(window, "tune")
+    code = view.code
+    change(code, "synth.power = dbm", "synth.power = dbm +")
+    line = LAB_RECIPES.split("\n").index("    synth.power = dbm") + 1
+    runs = len(window._runs)
+    view.run()                                                               # Run: nothing written, nothing runs
+    assert path.read_text() == LAB_RECIPES and len(window._runs) == runs and code.is_dirty()
+    assert view.output.toPlainText().startswith(f"Nothing ran, and nothing was saved: line {line}: ")
+    assert code.textCursor().blockNumber() == line - 7 and view.status.property("role") == "error"
+    assert view.save()                                                       # Save: written, as an editor does,
+    assert "dbm +" in path.read_text() and view.status.property("role") == "error"  # and said
+    assert view.status.text().startswith(f"Saved lab.py, but line {line}: ")
+    assert "none of its recipes can be used until it is fixed" in view.status.text()
+    assert spin(5, lambda: "nap" not in view.tiles) and view.is_open() and view.current() is None
+    assert view.open_button.isEnabled() and view.head.pill.text() == "cannot be used"
+    assert "Open it here" in view.warning.text()                            # (on the tiles: a link to fix it)
+    view.warning.linkActivated.emit("0")
+    ed = editor_of(window, path)
+    assert ed.code.textCursor().blockNumber() + 1 == line
+    ed.close_now()
+    change(code, "synth.power = dbm +", "synth.power = dbm")               # fixed here: all is well again
+    assert view.save() and spin(5, lambda: "nap" in view.tiles) and view.current().name == "tune"
+    assert view.status.text() == "" and path.read_text() == LAB_RECIPES
+
+
+def test_open_it_here_is_offered_for_a_file_none_of_whose_recipes_can_be_used(window, tmp_path):
+    """The link comes from the parts of a problem (recipes.FileProblem): a file that is there, none of
+    whose recipes can be used, at the line it names; not for a problem of one recipe, of a file as a
+    whole (no line), of a file that is not there, or of the folder (plain text)."""
+    path = write_recipes("lab.py", LAB_RECIPES)
+    window.show_page("recipes")
+    view = window.recipes_page.view
+    view.load(([], [recipes.FileProblem(path, 4, "invalid syntax (so none of its recipes can be used)", True),
+                    recipes.FileProblem(path, 9, "recipe tune: it has no such device"),
+                    recipes.FileProblem(path, None, "cannot be read: it is not UTF-8", True),
+                    recipes.FileProblem(tmp_path / "gone.py", 2, "invalid syntax", True),
+                    "insthub runs none of its recipes, since every user may change its folder"]))
+    assert view._broken == [(path, 4)] and view.warning.text().count("Open it here") == 1
+    view.warning.linkActivated.emit("0")
+    ed = editor_of(window, path)
+    assert ed.code.textCursor().blockNumber() + 1 == 4
+    ed.close_now()
+
+
+def test_ctrl_s_saves_a_recipe_from_its_parameters_and_open_file_asks_first(window, monkeypatch):
+    path = write_recipes("lab.py", LAB_RECIPES)
+    active(window)
+    view = open_recipe(window, "tune")
+    change(view.code, "dbm: float = 0", "dbm: float = 2")
+    field = view.params.control("mhz")
+    field.setFocus()
+    focused = qt.QtWidgets.QApplication.focusWidget
+    assert spin(1, lambda: focused() is not None and (focused() is field or field.isAncestorOf(focused())))
+    QTest.keyClick(focused(), Qt.Key.Key_S, CTRL)                           # (in a parameter, not the code box)
+    assert "dbm: float = 2" in path.read_text() and not view.code.is_dirty()
+    change(view.code, "dbm: float = 2", "dbm: float = 5")
+    asked, answer = [], ["cancel"]
+    monkeypatch.setattr(window, "_unsaved_choice", lambda boxes, why: asked.append(why) or answer[0])
+    view.open_button.click()                                                 # Open file: first, save?
+    assert asked == ["open lab.py"] and window.file_editors == {}
+    answer[0] = "save"
+    view.open_button.click()
+    assert "dbm: float = 5" in path.read_text() and "dbm: float = 5" in editor_of(window, path).code.toPlainText()
+
+
+def test_a_recipe_s_code_has_room_to_be_edited(window):
+    write_recipes("lab.py", LAB_RECIPES)
+    window.resize(1920, 1150)
+    window.show()
+    view = open_recipe(window, "tune")
+    assert spin(1, lambda: view.code.height() > pages._lines_high(view.code, 30))  # the Recipes page: all it has
+    assert view.code.width() > view.output.width() * 1.3                    # (and more of its width than Output)
+    with insthub.Server("t", [sim.SimSynth(), sim.Loopback()]):
+        assert spin(5, lambda: word(window, "device", "local:t", "synth") == "connected")
+        window.resize(1220, 800)
+        window.open_device("local:t", "synth")
+        tab = window.device_page.recipes
+        child, parent = tab, tab.parentWidget()
+        while parent is not None:  # (its tab chosen)
+            if isinstance(parent, qt.QtWidgets.QTabWidget) and parent.indexOf(child) >= 0:
+                parent.setCurrentWidget(child)
+            child, parent = parent, parent.parentWidget()
+        assert spin(5, lambda: "tune" in tab.tiles)
+        tab.choose("tune")
+        assert spin(1, lambda: tab.code.height() >= pages._lines_high(tab.code, pages.CODE_LINES_LEAST))
+
+
+def test_a_file_that_holds_a_paragraph_separator_is_only_shown(window, tmp_path):
+    path = write_recipes("lab.py", LAB_RECIPES.replace("It says where it is.", "It says where it is."))
+    view = open_recipe(window, "tune")                                       # (a save would write a line
+    assert view.code.isReadOnly() and view.save_button.isHidden()          # break in its place)
+    assert "Read-only: line 4 holds the character U+2029" in view.code_caption.toolTip()
+    ed = window.edit_file(path, kind="recipes")
+    assert ed.code.isReadOnly() and ed.save_button.isHidden() and not ed.header.badge.isHidden()
+    assert ed.status.text().startswith("Read-only: line 10 holds the character U+2029")
+    config = tmp_path / "bench.toml"
+    config.write_text('[server]\nname = "a b"\n', encoding="utf-8")
+    ed = window.edit_file(config, kind="server")
+    assert ed.code.isReadOnly() and ed.save_button.isHidden()
+    config.write_text('[server]\nname = "ab"\n', encoding="utf-8")         # (taken out elsewhere: to edit again)
+    assert spin(3, lambda: not ed.code.isReadOnly()) and not ed.save_button.isHidden() and ed.header.badge.isHidden()
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root may write any file")
+def test_a_recipe_file_that_is_not_yours_to_change_is_shown_read_only(window):
+    path = write_recipes("lab.py", LAB_RECIPES)
+    path.chmod(0o444)
+    view = open_recipe(window, "tune")
+    code = view.code
+    assert code.isReadOnly() and not code.isUndoRedoEnabled() and code._number(0) == "7"
+    assert view.code_caption.text().endswith(" · read-only")
+    assert view.code_caption.toolTip().endswith("Read-only: lab.py is read-only for you")
+    type_text(code, "x")                                                     # (in vain: it says why)
+    assert qt.QtWidgets.QToolTip.text() == "Read-only: lab.py is read-only for you"
+    key(code, Qt.Key.Key_S, CTRL)
+    assert code.toPlainText().startswith("def tune(") and not code.is_dirty() and window.unsaved() == []
+    assert view.save_button.isHidden() and code.extraSelections() == []    # (no current line in a box to read)
+    path.chmod(0o644)
+    assert recipes.edit_blocker(path) == ""
+    path.parent.chmod(0o777)                                                 # a folder every user may change
+    try:
+        assert recipes.edit_blocker(path).startswith(f"every user may change {path.parent}")
+    finally:
+        path.parent.chmod(0o755)
+
+
+def test_the_code_box_completes_what_the_devices_have(window):
+    write_recipes("lab.py", LAB_RECIPES)
+    with insthub.Server("t", [sim.SimSynth(), sim.Loopback()]):
+        assert spin(5, lambda: word(window, "device", "local:t", "synth") == "connected")
+        context = window.python_context(("mhz", "dbm"), "lab.py")            # what the window knows of them
+        assert context.devices["synth"]["type"] == "SimSynth" and "rf" in context.devices["synth"]["commands"]
+        assert context.where["synth"] == "SimSynth · t · simulated" and context.params == ("mhz", "dbm")
+        assert window.python_context(("mhz", "dbm"), "lab.py") is context    # (the same while none changed,
+        probe = window.servers["local:t"].probe                              # also after a probe that found
+        assert spin(5, lambda: window.servers["local:t"].probe is not probe)  # only what they do now)
+        assert window.python_context(("mhz", "dbm"), "lab.py") is context
+        assert window.python_context(("mhz",), "lab.py") is not context
+        view = open_recipe(window, "tune")
+        code = view.code
+        code.setFocus()
+        cursor_after(code, "synth.power = dbm")
+        type_text(code, "\nsynth.")                                          # after a device: what it has
+        assert code._completion.is_open()
+        kinds = {item.text: item.kind for item in code._completion.popup.items}
+        assert kinds["rf"] == "command" and kinds["sweep"] == "command" and kinds["frequency"] == "property"
+        type_text(code, "fr")
+        assert code._completion.popup.items[0].text == "frequency"
+        key(code, Qt.Key.Key_Tab)                                            # Tab takes it
+        assert not code._completion.is_open() and "    synth.power = dbm\n    synth.frequency\n" in code.toPlainText()
+        type_text(code, '\nx = insthub.device("')                            # the names of the devices
+        assert code._completion.is_open()
+        found = {item.text: item.detail for item in code._completion.popup.items}
+        assert found["synth"] == "SimSynth · t · simulated" and "loopback" in found
+        key(code, Qt.Key.Key_Escape)
+        assert not code._completion.is_open() and window.pages.currentWidget() is window.recipes_page
+        code.revert()
+
+
+# ---------------------------------------------------------------- a file, in a window of its own
+def editor_of(window, path):
+    """The window a file is open in (Manager.edit_file)."""
+    return window.file_editors[pages.FileEditor.key_of(path)]
+
+
+def menu_item(menu, text):
+    """Choose the item of a menu that says `text`."""
+    next(x for x in menu.actions() if x.text() == text).trigger()
+
+
+def test_a_recipes_file_is_changed_and_saved_in_a_window_of_its_own(window, monkeypatch):
+    path = recipes.folder() / "lab.py"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"\xef\xbb\xbf" + LAB_RECIPES.replace("\n", "\r\n").encode())  # a BOM, and \r\n line ends
+    view = open_recipe(window, "tune")
+    view.open_button.click()                                                 # Open file: all of it, at the recipe
+    ed = editor_of(window, path)
+    assert isinstance(ed, pages.FileEditor) and ed.isVisible() and ed.windowTitle() == "lab.py[*] - insthub"
+    assert not ed.isWindowModified()                                         # ([*]: marked while edited)
+    assert ed.header.title.text() == "lab.py" and str(path.parent) in ed.header.subtitle.text()
+    code = ed.code
+    assert code.language == "python" and not code.isReadOnly() and code.toPlainText() == LAB_RECIPES
+    assert code._number(0) == "1" and code.textCursor().blockNumber() == 6  # (line 7: def tune)
+    assert ed.header.pill.isHidden() and not ed.save_button.isEnabled() and window.unsaved() == []
+
+    nap = next(r for r in view._recipes if r.name == "nap")                  # its tile's menu: the same window,
+    menu_item(view.menu_for(pages._key(nap)), "Open its file")              # at that recipe
+    assert editor_of(window, path) is ed and len(window.file_editors) == 1
+    assert code.textCursor().blockNumber() + 1 == nap.line
+    opened = []
+    monkeypatch.setattr(pages, "open_path", lambda p: opened.append(p) or True)
+    menu_item(view.menu_for(pages._key(nap)), "Open in your editor")        # and in your editor, as before
+    ed.open_button.click()
+    assert opened == [path, path]
+
+    change(code, "mhz: float = 1000", "mhz: float = 1200")                  # an edit: marked
+    assert code.is_dirty() and not ed.header.pill.isHidden() and ed.header.pill.text() == "edited"
+    assert ed.isWindowModified()
+    assert ed.save_button.isEnabled() and window.unsaved() == [code]
+    key(code, Qt.Key.Key_S, CTRL)                                            # Ctrl+S: written, as the file was
+    want = LAB_RECIPES.replace("mhz: float = 1000", "mhz: float = 1200")
+    assert path.read_bytes() == b"\xef\xbb\xbf" + want.replace("\n", "\r\n").encode()
+    assert not code.is_dirty() and ed.header.pill.isHidden() and ed.status.text() == "Saved lab.py"
+    assert view.tiles["tune"].view.chips == ("mhz=1200", "dbm=0")           # its tiles, at once
+    assert view.params.control("mhz").value() == 1200                       # and the recipe open, its code too
+    assert view.code.toPlainText().startswith("def tune(mhz: float = 1200") and not view.code.is_dirty()
+
+    code.setFocus()
+    cursor_after(code, "synth.power = dbm")
+    type_text(code, "\ninsthub.dev")                                         # completions, as in a recipe's code
+    assert "device" in offered(code)
+    key(code, Qt.Key.Key_Escape)                                             # Esc closes them...
+    assert not code._completion.is_open() and ed.isVisible()
+    key(code, Qt.Key.Key_Escape)                                             # ...and never the window
+    assert ed.isVisible()
+    at_end(code, "\ndef oops(:\n    pass\n")                                # what is wrong: underlined, and listed
+    code.check_now()
+    line = code.toPlainText().split("\n").index("def oops(:") + 1
+    assert not ed.problems.isHidden() and f"Line {line}</a>: invalid syntax" in ed.problems.text()
+    assert [p.line for p in code._problems] == [line]
+    ed.problems.linkActivated.emit(f"{line}:9")                              # a click goes there
+    assert code.textCursor().blockNumber() == line - 1 and code.textCursor().positionInBlock() == 9
+    code.revert()
+    code.check_now()
+    assert ed.problems.isHidden() and path.read_bytes() == b"\xef\xbb\xbf" + want.replace("\n", "\r\n").encode()
+
+
+def test_a_file_changed_elsewhere_is_shown_and_edits_are_never_written_over(window, monkeypatch):
+    path = write_recipes("lab.py", LAB_RECIPES)
+    ed = window.edit_file(path, kind="recipes")
+    code = ed.code
+    cursor_after(code, "def nap(")
+    path.write_text("# a line above\n" + LAB_RECIPES)                       # changed elsewhere, nothing edited
+    assert spin(3, lambda: code.toPlainText().startswith("# a line above\n"))  # here: shown as it is now
+    assert not code.is_dirty() and ed.disk.isHidden() and code.textCursor().blockNumber() == 28  # (same line)
+
+    change(code, "seconds: float = 60", "seconds: float = 6")
+    path.write_text(LAB_RECIPES)                                             # changed again, while edited here:
+    assert spin(3, lambda: not ed.disk.isHidden())                           # said, and the edits kept
+    assert ed.disk.text.text().startswith("<b>lab.py</b> changed on disk.") and code.is_dirty()
+    assert "seconds: float = 6)" in code.toPlainText()
+    asked = []
+    monkeypatch.setattr(window, "confirm", lambda title, *a: asked.append(title) and False)
+    assert not ed.save() and path.read_text() == LAB_RECIPES and code.is_dirty()  # a save asks: Cancel
+    assert asked == ["Save over lab.py?"] and ed.status.text().startswith("Not saved: lab.py changed on disk")
+    ed.disk.keep.click()                                                     # Keep mine: not said again...
+    ed._look()
+    assert ed.disk.isHidden()
+    path.write_text(LAB_RECIPES + "\n")                                     # ...until it changes once more
+    ed._look()
+    assert not ed.disk.isHidden()
+    monkeypatch.setattr(window, "confirm", lambda title, *a: asked.append(title) or True)
+    assert ed.save() and asked == ["Save over lab.py?", "Save over lab.py?"]  # Save over: yours
+    assert path.read_text() == "# a line above\n" + LAB_RECIPES.replace("seconds: float = 60", "seconds: float = 6")
+    assert not code.is_dirty() and ed.disk.isHidden()
+
+    change(code, "# a line above\n", "")
+    path.write_text(LAB_RECIPES + "# below\n")
+    assert spin(3, lambda: not ed.disk.isHidden())
+    ed.disk.reload.click()                                                   # Reload: the file's version
+    assert code.toPlainText() == LAB_RECIPES + "# below\n" and not code.is_dirty() and ed.disk.isHidden()
+    path.unlink()                                                            # gone: said, nothing to reload
+    assert spin(3, lambda: not ed.disk.isHidden()) and ed.disk.reload.isHidden()
+    assert "is not on disk any more" in ed.disk.text.text()
+    change(code, "# below\n", "# below, again\n")
+    assert ed.save() and asked[-1] == "Write lab.py again?" and path.read_text().endswith("# below, again\n")
+
+    view = open_recipe(window, "tune")                                       # a recipe's code box and the file's
+    change(view.code, "dbm: float = 0", "dbm: float = 1")                   # window, both edited: one recipe
+    change(code, '"""Sleeps until it is stopped."""', '"""Sleeps."""')     # each, both are saved
+    assert ed.save() and '"""Sleeps."""' in path.read_text()
+    assert spin(3, lambda: view._stamp == recipes.stamp(path)) and view.disk.isHidden() and view.code.is_dirty()
+    assert view.save() and "dbm: float = 1" in path.read_text() and '"""Sleeps."""' in path.read_text()
+    assert spin(3, lambda: "dbm: float = 1" in code.toPlainText()) and not code.is_dirty()
+    change(view.code, "dbm: float = 1", "dbm: float = 2")                   # the same recipe: what is saved
+    change(code, "dbm: float = 1", "dbm: float = 3")                        # second asks, or is refused
+    assert ed.save() and "dbm: float = 3" in path.read_text()
+    assert spin(3, lambda: not view.disk.isHidden()) and view.code.is_dirty()
+    assert not view.save() and "dbm: float = 2" not in path.read_text()
+    view.code.revert()
+
+
+def test_a_new_recipe_file_is_made_and_opened_to_write_recipes_in(window, monkeypatch):
+    window.show_page("recipes")
+    page = window.recipes_page
+    assert spin(5, lambda: not page.view.empty.isHidden())                   # none yet: the empty page offers it
+    names, warned = [], []
+    monkeypatch.setattr(qt.QtWidgets.QInputDialog, "getText", lambda *a, **k: (names.pop(0), True))
+    monkeypatch.setattr(qt.QtWidgets.QMessageBox, "warning", lambda *a: warned.append(a[2]))
+    names.append("bench_2")
+    page.view.empty.new_button.click()
+    path = recipes.folder() / "bench_2.py"
+    assert path.read_text() == recipes._NEW_FILE + "\n\n" and warned == []   # (the folder made too)
+    ed = editor_of(window, path)
+    assert ed.code.textCursor().blockNumber() == ed.code.blockCount() - 1    # where the first recipe goes
+    at_end(ed.code, 'def blink(times: int = 3):\n    """Blink."""\n    insthub.device("led").blink(times)\n')
+    key(ed.code, Qt.Key.Key_S, CTRL)
+    assert spin(5, lambda: "blink" in page.view.tiles) and page.view.empty.isHidden()
+    for name, said in (("bench_2.py", "has a file bench_2.py already"), ("two words", "cannot be the name"),
+                       ("_mine", "would hold no recipes"), ("time", "would hide Python's module time"),
+                       ("sub/lab", "cannot be the name"), ("class", "cannot be the name")):
+        names.append(name)
+        page.new_button.click()                                              # (the page's own, beside the search)
+        assert said in warned[-1], warned
+    assert [p.name for p in recipes.folder().iterdir()] == ["bench_2.py"]
+
+
+SERVED = ('# the bench: comments like this one stay\r\n[server]\r\nname = "edited"\r\n\r\n'
+          '[devices.scope]\r\ndriver = "insthub.sim:SimScope"   # the scope\r\n')
+
+
+def test_a_server_s_config_is_changed_as_text_then_restarted(window, monkeypatch, tmp_path):
+    path = tmp_path / "edited.toml"
+    path.write_bytes(SERVED.encode())
+    window.start_server([sys.executable, "-m", "insthub", "serve", str(path)], "edited", cwd=tmp_path)
+    try:
+        assert spin(15, lambda: word(window, "device", "local:edited", "scope") == "connected")
+        window.open_server("local:edited")
+        page = window.server_page
+        assert page.open_file.isVisible() and page.open_file.text() == "Open edited.toml as text"
+        assert page.open_outside.isVisible()                                 # (and in your editor, as before)
+        page.open_file.trigger()
+        ed = editor_of(window, path)
+        code = ed.code
+        assert code.language == "toml" and ed.kind == "server" and code.toPlainText() == SERVED.replace("\r", "")
+        code.setFocus()
+        cursor_after(code, "# the scope")
+        type_text(code, "\nla")                                              # insthub's keys, then their values
+        assert "lazy" in offered(code)
+        key(code, Qt.Key.Key_Tab)
+        assert sorted(offered(code)) == ["false", "true"]
+        type_text(code, "t")
+        key(code, Qt.Key.Key_Tab)
+        assert code.toPlainText().endswith("# the scope\nlazy = true\n")
+        type_text(code, "\npo")                                              # its driver's arguments (a worker
+        assert spin(5, lambda: key(code, Qt.Key.Key_Space, CTRL) or "points" in offered(code))    # reads them)
+        key(code, Qt.Key.Key_Escape)
+        type_text(code, "ints = 64\n")                                       # (Enter: a new line, never the
+        key(code, Qt.Key.Key_Escape)                                         # default offered, 1000)
+        assert code.toPlainText().endswith("lazy = true\npoints = 64\n\n") and ed.isVisible()
+        text = code.toPlainText()                                            # the device's commands, as its
+        found = ed._complete(text + 'dangerous = ["', len(text) + 14, True)  # server described them
+        assert "set_timebase" in [i.text for i in found[1]]
+        change(code, "points = 64\n\n", "points = 64\n")
+
+        change(code, 'name = "edited"', 'name = "edited"\nnmae = "x"')     # what is wrong: said
+        code.check_now()
+        assert "nmae: not one of name, tcp, ipc" in ed.problems.text()
+        change(code, '\nnmae = "x"', "")
+        code.check_now()
+        assert ed.problems.isHidden()
+
+        restarts, asked = [], []
+        monkeypatch.setattr(window, "restart_server", lambda s, **k: restarts.append((s.key, k)))
+        monkeypatch.setattr(window, "confirm", lambda title, *a: asked.append(title) or True)
+        key(code, Qt.Key.Key_S, CTRL)                                        # saved: its comments and \r\n kept,
+        assert path.read_bytes() == SERVED.replace("# the scope\r\n", "# the scope\r\nlazy = true\r\n"  # then a
+                                                   "points = 64\r\n").encode()  # restart is offered
+        assert asked == ["Restart edited?"] and restarts == [("local:edited", {"after": "saved edited.toml"})]
+        monkeypatch.setattr(window, "confirm", lambda title, *a: asked.append(title) and False)
+        change(code, "points = 64", "points = 32")
+        assert ed.save() and restarts == [("local:edited", {"after": "saved edited.toml"})]  # (not now)
+        assert ed.status.text() == "Saved edited.toml; restart edited to use it"
+        for broken in ("points = 32\n[devices.scope", 'points = 32\n[server]\nnmae = "x"'):  # saved, but not
+            asked.clear()                                                                # TOML, or a key config
+            change(code, "points = 32", broken)
+            assert ed.save() and asked == [] and len(restarts) == 1                      # refuses: no restart
+            assert ed.status.text().startswith("Saved edited.toml, but line ") and ed.status.text().endswith(
+                ": not restarted, as edited could not start from it") and ed.status.property("role") == "error"
+            change(code, broken, "points = 32")
+            assert ed.save()
+    finally:
+        for proc in window._spawned:
+            proc.process.terminate()
+            proc.process.wait(10)
+
+    script = tmp_path / "bench.py"                                           # a server that is a script: Python
+    script.write_text("import insthub\n")
+    assert window.edit_file(script, kind="server").code.language == "python"
+
+
+def test_devices_toml_is_changed_in_a_window_of_its_own(window, monkeypatch):
+    window.show_page("settings")
+    row = window.settings_page.paths["devices"].parentWidget()
+    edit = next(b for b in row.findChildren(qt.QtWidgets.QPushButton) if b.text() == "Edit")
+    path = registry.devices_file()
+    assert not path.exists()
+    edit.click()                                                             # made if missing, then opened
+    ed = editor_of(window, path)
+    assert ed.kind == "devices" and ed.code.language == "toml" and ed.code.toPlainText().startswith("# Devices on")
+    at_end(ed.code, '\n[devices]\nawg = "tcp://192.168.1.20:8701"\nbad = 5\n')
+    ed.code.check_now()
+    assert "bad: should be an address in quotes" in ed.problems.text()
+    text = "[devices]\nx = "
+    assert '"tcp://"' in [i.text for i in ed._complete(text, len(text), True)[1]]
+    change(ed.code, "bad = 5\n", "")
+    refreshed = []
+    monkeypatch.setattr(window, "refresh", lambda: refreshed.append(True))
+    assert ed.save() and registry.static_devices() == {"awg": "tcp://192.168.1.20:8701"} and refreshed
+
+
+def test_a_file_s_window_asks_before_its_edits_are_left(window, monkeypatch):
+    path = write_recipes("lab.py", LAB_RECIPES)
+    asked, answer = [], ["cancel"]
+    monkeypatch.setattr(window, "_unsaved_choice",
+                        lambda boxes, why: asked.append((why, [b.accessibleName() for b in boxes])) or answer[0])
+    window.edit_file(path, kind="recipes").close()                           # nothing to ask
+    assert asked == [] and window.file_editors == {}
+    ed = window.edit_file(path, kind="recipes")
+    change(ed.code, "dbm: float = 0", "dbm: float = 3")
+    window.quit()                                                            # Cancel: each stays as it is
+    ed.close()
+    assert asked == [("quit", ["lab.py"]), ("close it", ["lab.py"])] and not window._closed
+    assert ed.isVisible() and ed.code.is_dirty() and editor_of(window, path) is ed
+    answer[0] = "discard"                                                    # Discard: closed, the file as it was
+    ed.close()
+    assert window.file_editors == {} and path.read_text() == LAB_RECIPES
+    ed = window.edit_file(path, kind="recipes")
+    change(ed.code, "dbm: float = 0", "dbm: float = 3")
+    told = []                                                                # (a file that cannot be read: said)
+    monkeypatch.setattr(window, "confirm", lambda title, text, *a: told.append(text) and False)
+    assert window.edit_file(recipes.folder() / "missing.py") is None and told[0].startswith("Cannot open")
+    answer[0] = "save"                                                       # Save: written, then it quits
+    window.quit()
+    assert window._closed and path.read_text() == LAB_RECIPES.replace("dbm: float = 0", "dbm: float = 3")
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root may write any file")
+def test_a_file_that_is_not_yours_to_change_is_only_shown(window):
+    path = write_recipes("lab.py", LAB_RECIPES)
+    path.chmod(0o444)
+    try:
+        ed = window.edit_file(path, kind="recipes")
+        assert ed.code.isReadOnly() and ed.save_button.isHidden() and not ed.header.badge.isHidden()
+        assert ed.header.badge.toolTip().endswith("lab.py is read-only for you")
+        type_text(ed.code, "x")
+        key(ed.code, Qt.Key.Key_S, CTRL)
+        assert not ed.code.is_dirty() and window.unsaved() == [] and path.read_text() == LAB_RECIPES
+    finally:
+        path.chmod(0o644)
 
 
 def test_previews_show_the_last_frame_without_subscribing(window, monkeypatch):
@@ -1042,53 +1793,45 @@ class Flaky(insthub.Device):
         raise OSError("cable pulled")          # a link error: the session is dropped
 
 
-def test_tray_keeps_watching_and_tells_when_something_breaks(monkeypatch, tmp_path):
+def test_tray_keeps_watching_and_tells_when_something_breaks(tray_window, monkeypatch):
+    window, told = tray_window, tray_window.told
     monkeypatch.setattr(manager, "HIDDEN_REFRESH_MS", 200)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    qt.application()
     with insthub.Server("t", [Flaky("flaky")]) as server:
-        window = manager.Manager(refresh_ms=150, tray=True)
-        told = []
-        monkeypatch.setattr(window.tray, "showMessage", lambda title, text, *a: told.append((title, text)))
-        try:
-            window.show()
-            assert spin(5, lambda: word(window, "device", "local:t", "flaky") == "connected")
-            menu = [a.text() for a in window.tray.menu.actions()]
-            assert "t: running · 1 device" in menu and "Quit (servers keep running)" in menu
-            assert window.tray.toolTip().startswith("insthub: 1 server, 1 device")
+        window.show()
+        assert spin(5, lambda: word(window, "device", "local:t", "flaky") == "connected")
+        menu = [a.text() for a in window.tray.menu.actions()]
+        assert "t: running · 1 device" in menu and "Quit (servers keep running)" in menu
+        assert window.tray.toolTip().startswith("insthub: 1 server, 1 device")
 
-            window.close()                                               # to the tray, not gone
-            assert not window.isVisible() and not window._closed
-            assert told and told[0][0] == "insthub is still here"
-            window.close()
-            assert len(told) == 1                                        # said once only
+        window.close()                                                   # to the tray, not gone
+        assert not window.isVisible() and not window._closed
+        assert told and told[0][0] == "insthub is still here"
+        window.close()
+        assert len(told) == 1                                            # said once only
 
-            with pytest.raises(OSError):
-                server.device("flaky").pull_cable()
-            assert spin(5, lambda: len(told) == 2)                       # noticed while hidden
-            assert told[1] == ("flaky on t: not connected", "Not connected: OSError: cable pulled")
-            assert "flaky on t: not connected" in window.tray.toolTip()
-            window.tray.messageClicked.emit()                            # clicking it shows the device
-            assert window.isVisible() and window._selected() == ("device", "local:t", "flaky")
-            assert window.sidebar.nav["devices"]._alert and "1 not connected" in window.summary.text()
-            assert pages.device_view(window.servers["local:t"], "flaky").message == "Not connected: OSError: cable pulled"
+        with pytest.raises(OSError):
+            server.device("flaky").pull_cable()
+        assert spin(5, lambda: len(told) == 2)                           # noticed while hidden
+        assert told[1] == ("flaky on t: not connected", "Not connected: OSError: cable pulled")
+        assert "flaky on t: not connected" in window.tray.toolTip()
+        window.tray.messageClicked.emit()                                # clicking it shows the device
+        assert window.isVisible() and window._selected() == ("device", "local:t", "flaky")
+        assert window.sidebar.nav["devices"]._alert and "1 not connected" in window.summary.text()
+        assert pages.device_view(window.servers["local:t"], "flaky").message == "Not connected: OSError: cable pulled"
 
-            login = next(a for a in window.tray.menu.actions() if a.text().startswith("Start at login"))
-            login.trigger()
-            assert '"gui" "--tray"' in launcher.autostart_path().read_text() and launcher.autostart()
-            login.trigger()
-            assert not launcher.autostart()
-            notify = next(a for a in window.tray.menu.actions() if a.text().startswith("Notify me"))
-            notify.trigger()
-            assert window.tray.notify is False
-            window.show_page("settings")
-            assert not window.settings_page.notify.isChecked()           # the same setting as the tray's
+        login = next(a for a in window.tray.menu.actions() if a.text().startswith("Start at login"))
+        login.trigger()
+        assert '"gui" "--tray"' in launcher.autostart_path().read_text() and launcher.autostart()
+        login.trigger()
+        assert not launcher.autostart()
+        notify = next(a for a in window.tray.menu.actions() if a.text().startswith("Notify me"))
+        notify.trigger()
+        assert window.tray.notify is False
+        window.show_page("settings")
+        assert not window.settings_page.notify.isChecked()               # the same setting as the tray's
 
-            window.quit()
-            assert window._closed and not window.tray.isVisible()
-        finally:
-            window._shutdown()
-            spin(0.1)
+        window.quit()
+        assert window._closed and not window.tray.isVisible()
 
 
 def test_tray_icon_is_a_status_light():
@@ -1127,15 +1870,12 @@ class Agent:
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="programs are named from /proc")
-def test_ai_agents_are_shown_and_announced(monkeypatch):
+def test_ai_agents_are_shown_and_announced(tray_window):
+    window, told = tray_window, tray_window.told
     assert inventory.agent_name(["/home/u/.local/bin/claude", "--output-format", "stream-json"]) == "Claude Code"
     assert inventory.agent_name(["/usr/bin/python3", "my_agent.py"]) == "my_agent.py"
     assert inventory.agent_name([]) == "unknown"
-    qt.application()
     with insthub.Server("t", [sim.Loopback()]):
-        window = manager.Manager(refresh_ms=150, tray=True)
-        told = []
-        monkeypatch.setattr(window.tray, "showMessage", lambda title, text, *a: told.append((title, text)))
         agent = Agent()
         try:
             assert spin(5, lambda: word(window, "device", "local:t", "loopback") == "connected")
@@ -1158,8 +1898,6 @@ def test_ai_agents_are_shown_and_announced(monkeypatch):
         finally:
             if agent.proc.poll() is None:
                 agent.stop()
-            window._shutdown()
-            spin(0.1)
 
 
 def test_agents_page_sets_up_claude_code(window, monkeypatch):
@@ -1688,10 +2426,10 @@ def test_restart_of_a_server_started_here_asks_runs_once_and_comes_back(window, 
     window.render()
     assert window.pages.currentWidget() is window.servers_page and window._follow == ("local:x", None)
     opened = []
-    monkeypatch.setattr(window, "open_server", opened.append)
+    monkeypatch.setattr(window, "open_server", lambda key, ask=True: opened.append((key, ask)))
     monkeypatch.setattr(window, "servers", {"local:x": type("S", (), {**vars(type(s)), "pid": 4343})()})
     window.render()                                                        # ... comes back once it is up
-    assert opened == ["local:x"] and not window.restarting and window._follow is None
+    assert opened == [("local:x", False)] and not window.restarting and window._follow is None  # (not asking)
 
 
 def test_a_refused_start_at_login_change_shows_the_real_state_at_once(monkeypatch):
@@ -2222,6 +2960,17 @@ def test_extension_folders_are_added_and_removed_in_settings(window, monkeypatch
 def test_every_page_paints_in_both_themes(window, tmp_path):
     window.resize(1100, 720)
     window.show()
+    path = write_recipes("lab.py", LAB_RECIPES)
+    code = window.recipes_page.view.code
+    colours = {}
+
+    def keyword_colour(box=code, line=0):  # (of `def`, the first word of the recipe's code)
+        formats = box.document().findBlockByNumber(line).layout().formats()
+        return next(r.format.foreground().color().name() for r in formats if r.start == 0)
+
+    file = window.edit_file(path, 7, kind="recipes")                         # a file in a window of its own too
+    file_colours = {}
+
     with insthub.Server("t", [*sim.devices(), Lamp("lamp")], tcp=0) as server:
         server.device("synth").rf(True)
         sub = server.device("sa").subscribe("trace")
@@ -2233,10 +2982,16 @@ def test_every_page_paints_in_both_themes(window, tmp_path):
             for show in (lambda: window.show_page("devices"), lambda: window.open_device("local:t", "sa"),
                          lambda: window.open_device("local:t", "lamp"), lambda: window.show_page("servers"),
                          lambda: window.open_server("local:t"), lambda: window.show_page("recipes"),
+                         lambda: open_recipe(window, "tune"),  # (its code, in colour)
                          lambda: window.show_page("agents"), lambda: window.show_page("settings")):
                 show()
                 spin(0.2)
                 assert not window.grab().isNull()
+            colours[theme] = keyword_colour()
+            assert not file.grab().isNull()
+            file_colours[theme] = keyword_colour(file.code, 6)               # (line 7: def tune)
+        assert colours["light"] != colours["dark"]                           # (recoloured with the theme)
+        assert file_colours == colours
         for dialog in (forms.NewServerDialog(window), forms.ServiceDialog(window), forms.RemoteDialog(window)):
             dialog.show()
             spin(0.1)
@@ -2468,7 +3223,7 @@ def test_a_restarted_server_is_followed_under_a_new_key(window, monkeypatch):
     assert window._detail == ("server", "local:rig") and shown == ["local:rig"] and not window.restarting
 
     opened = []                                                               # from a device's page: back to it
-    monkeypatch.setattr(window, "open_device", lambda key, name: opened.append((key, name)))
+    monkeypatch.setattr(window, "open_device", lambda key, name, ask=True: opened.append((key, name, ask)))
     window.restarting["local:rig"] = {"key": "local:rig", "old": 99, "proc": None, "unit": "rig"}
     window._detail = ("device", "local:rig", "echo")
     window.pages.setCurrentWidget(window.device_page)
@@ -2477,7 +3232,7 @@ def test_a_restarted_server_is_followed_under_a_new_key(window, monkeypatch):
     assert window.pages.currentWidget() is window.devices_page and window._follow == ("local:rig", "echo")
     monkeypatch.setattr(window, "servers", {"local:rig": S("local:rig", 100, unit="rig")})
     window.render()
-    assert opened == [("local:rig", "echo")] and window._follow is None
+    assert opened == [("local:rig", "echo", False)] and window._follow is None  # (not asking)
 
 
 STALE = "RestartSec=2, now 5; without StartLimitIntervalSec=300, StartLimitBurst=5"  #: what an old unit says

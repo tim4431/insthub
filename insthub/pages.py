@@ -14,10 +14,14 @@ a server: anything it asks for goes through the window's workers.
                    login, and whether its unit is out of date), devices and clients
     RecipesPage    every recipe, a tile each in a section per file, with a search; one opened
                    in place, to read and run (each in a process of its own): a control per
-                   parameter, its code, what it prints; your recipes folder
+                   parameter, its code (in colour, to change and save: editor.CodeEdit), what
+                   it prints; your recipes folder; a new recipes file
     AgentsPage     giving AI agents the instruments (insthub mcp); which are connected
     SettingsPage   how the window looks and behaves; the files insthub uses; whether the
                    window itself runs older code
+    FileEditor     a file in a window of its own, to read and change all of it: a recipes file,
+                   a server's config, devices.toml (in colour, with completions; saved only over
+                   the version it read, else it asks)
     LogDialog      a server's output, followed live
 
 device_view(), server_view() and recipe_view() say what a tile shows; widgets.py draws it.
@@ -25,6 +29,9 @@ device_view(), server_view() and recipe_view() say what a tile shows; widgets.py
 from __future__ import annotations
 
 import json
+import keyword
+import logging
+import math
 import os
 import shlex
 import shutil
@@ -35,7 +42,19 @@ import tomllib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import __version__, cli, controls, extensions, launcher, recipes, registry, service, tomlfile
+from . import (
+    __version__,
+    cli,
+    complete,
+    controls,
+    editor,
+    extensions,
+    launcher,
+    recipes,
+    registry,
+    service,
+    tomlfile,
+)
 from . import widgets as ui
 from .client import meta_text
 from .device import busy_with
@@ -59,7 +78,7 @@ from .inventory import (
     server_file,
     server_state,
 )
-from .qt import BINDING, QtCore, QtGui, QtWidgets, Signal
+from .qt import BINDING, QAction, QtCore, QtGui, QtWidgets, Signal
 
 if TYPE_CHECKING:
     from .manager import Manager
@@ -606,8 +625,12 @@ class ServerPage(_Page):
         self.edit_file.setToolTip("Change its devices and their settings here; the file's comments are kept")
         self.edit_file.triggered.connect(lambda *_: window.edit_config(self.server.key))
         self.open_file = menu.addAction(ui.icon("file"), "Open its config file")
-        self.open_file.setToolTip("In your text editor")
-        self.open_file.triggered.connect(lambda *_: open_path(server_file(self.server)))
+        self.open_file.setToolTip("All of it, as text, in a window of its own: in colour, with what it may hold "
+                                  "offered as you type")
+        self.open_file.triggered.connect(lambda *_: window.edit_file(server_file(self.server), kind="server"))
+        self.open_outside = menu.addAction(ui.icon("edit"), "Open in your editor")
+        self.open_outside.setToolTip("Its config file, in your text editor")
+        self.open_outside.triggered.connect(lambda *_: open_path(server_file(self.server)))
         self.remove = menu.addAction(ui.icon("trash"), "Remove the service...")
         self.remove.setToolTip("Stop it and no longer start it at login")
         self.remove.triggered.connect(lambda *_: window.service_action(self.server, "remove"))
@@ -767,6 +790,9 @@ class ServerPage(_Page):
             f.show_row(self.code, _badge(BUSY, outdated_text(s, "Restart it where you started it to load the new code.")))
         self.logs.setVisible(self.window.log_source(s) is not None)
         self.open_file.setVisible(config is not None)
+        self.open_outside.setVisible(config is not None)
+        if config is not None:
+            self.open_file.setText(f"Open {config.name} as text")
         self.edit_file.setVisible(editable)
         self.add_device.setVisible(editable)
         if editable:
@@ -894,6 +920,7 @@ class _Commands(_InWindow, controls.Commands):
 
 # ---------------------------------------------------------------- recipes
 CODE_LINES = 14  #: lines of a recipe's code shown at most on a device's page, before it scrolls
+CODE_LINES_LEAST = 12  #: lines of a recipe's code shown at least (the page scrolls if it has not the room)
 RESULT_SHOWN = 200_000  #: characters of what a recipe returned shown at most, as many as of what it printed
 SIDE_BY_SIDE = 760  #: the width from which a recipe's code and output are side by side, else one above the other
 
@@ -950,8 +977,16 @@ def _uses(r: recipes.Recipe) -> str:
     return "Uses " + " · ".join(parts)
 
 
-def _code_box(placeholder: str = "", wrap: bool = False) -> QtWidgets.QPlainTextEdit:
-    """A read-only box of monospace text (code, or what a program printed)."""
+def _code_box(placeholder: str = "", wrap: bool = False, language: str | None = None,
+              gutter: bool = True) -> QtWidgets.QPlainTextEdit:
+    """A read-only box of monospace text: code in `language` ("python", "toml"; editor.CodeEdit: in
+    colour, with line numbers unless not `gutter`, editable once setReadOnly(False)), or else what a
+    program printed."""
+    if language is not None:
+        box = editor.CodeEdit(language, read_only=True, gutter=gutter)  # (it has the font, the corner...)
+        box.setPlaceholderText(placeholder)
+        box.setMinimumHeight(72)
+        return box
     box = QtWidgets.QPlainTextEdit()
     box.setProperty("role", "code")
     box.setReadOnly(True)
@@ -1012,14 +1047,14 @@ def _found_by(r: recipes.Recipe) -> str:
 
 class _RecipeGroup(QtWidgets.QWidget):
     """Recipes, a tile each, in a grid: on the Recipes page, those of a file, under its name (a
-    click opens the file) and where it is from; on a device's page (`file` None), those that use
-    the device, with no heading."""
+    click opens the file, in a window of its own) and where it is from; on a device's page
+    (`file` None), those that use the device, with no heading."""
 
     def __init__(self, owner: _Recipes, file: Path | None):
         super().__init__()
         self.owner, self.file = owner, file
-        self.name = ui.button(file.name if file else "", kind="section", tip=f"Open {file} in your text editor",
-                              slot=lambda: owner.open_file(file))
+        self.name = ui.button(file.name if file else "", kind="section", tip=f"Open {file}, to read and change it",
+                              slot=lambda: owner.edit_file(file))
         self.detail = ui.label("", "muted")
         self.detail.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         head = QtWidgets.QHBoxLayout()
@@ -1286,9 +1321,7 @@ class _Params(QtWidgets.QFrame):
     def mark(self, widgets) -> None:
         """Outline these controls in red, and put the cursor in the first, until something changes."""
         for widget in widgets:
-            widget.setProperty("invalid", True)
-            widget.style().unpolish(widget)
-            widget.style().polish(widget)
+            ui.restyle(widget, invalid=True)
         if widgets:
             widgets[0].setFocus()
 
@@ -1307,14 +1340,75 @@ class _Params(QtWidgets.QFrame):
     def _changed(self) -> None:
         for widget in [c.widget for c in self.controls.values()] + [self.more]:
             if widget is not None and widget.property("invalid"):
-                widget.setProperty("invalid", False)
-                widget.style().unpolish(widget)
-                widget.style().polish(widget)
+                ui.restyle(widget, invalid=False)
         try:
             typed = bool(self.values())
         except ValueError:
             typed = True
         self.reset_button.setEnabled(typed)
+
+
+# -- a recipe's code -----------------------------------------------------------------
+def _read_code(r: recipes.Recipe) -> recipes.Span | None:
+    """A recipe's code as its file is now (recipes.read_span: the file's stamp, taken first, the
+    recipe as read with it, its lines, and the file's text around them); None if the file no
+    longer has it, or changed while it was read."""
+    return recipes.read_span(r.file, r.name, origin=r.origin, python=r.python)
+
+
+def _marks(path: Path, span: tuple, text: str) -> list:
+    """What `insthub check` says of these lines of a recipes file (recipes.check_file), as problems
+    of a code box that shows them (its line 1: the span's first): what makes a recipe unusable,
+    and notes as warnings."""
+    problems, notes = recipes.check_file(path)
+    lines, found = text.split("\n"), []
+    for p, severity in [*((p, "error") for p in problems), *((n, "warning") for n in notes)]:
+        if isinstance(p, recipes.FileProblem) and p.line is not None and span[0] <= p.line <= span[1]:
+            row = lines[p.line - span[0]] if p.line - span[0] < len(lines) else ""
+            found.append(complete.Problem(p.line - span[0] + 1, len(row) - len(row.lstrip()), None, p.message,
+                                          severity))
+    return found
+
+
+def _os_error_text(e: OSError) -> str:
+    """Why a file was not written, as an OSError says it: "Permission denied: /home/me/lab.py"."""
+    return f"{e.strerror}: {e.filename}" if e.strerror and e.filename else str(e) or type(e).__name__
+
+
+class _DiskBar(QtWidgets.QFrame):
+    """Above code with edits not saved (a recipe's, a file's in its window): its file changed on
+    disk, or is gone.  Reload shows the file's version (the edits go); Keep mine keeps the edits
+    (saving then asks first).  `what`: what the edits are to ("the code", "it")."""
+
+    def __init__(self, reload, keep, what: str = "the code",
+                 over: str = "the recipe in the file as it is now"):
+        super().__init__()
+        self.setProperty("notice", "busy")
+        self._what = what
+        self.text = ui.label("", wrap=True, select=True)
+        self.text.setTextFormat(Qt.TextFormat.RichText)
+        self.reload = ui.button("Reload", "refresh", slot=reload, tip=f"Show {what} as the file has it now: your "
+                                                                       "changes here are thrown away")
+        self.keep = ui.button("Keep mine", slot=keep, tip="Keep your changes: saving then asks before it writes "
+                                                          f"them over {over}")
+        row = QtWidgets.QHBoxLayout(self)
+        row.setContentsMargins(14, 8, 10, 8)
+        row.setSpacing(8)
+        row.addWidget(self.text, 1)
+        row.addWidget(self.reload, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addWidget(self.keep, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.hide()
+
+    def say(self, path: Path, changed: bool, gone: bool = False) -> None:
+        """Show that `path` changed on disk, or is not there any more (`gone`: nothing to reload), or hide."""
+        text = (f"<b>{ui.esc(path.name)}</b> {'is not on disk any more' if gone else 'changed on disk'}. "
+                + ui.muted(f"Your changes to {self._what} here are not saved."))
+        if changed and text != self.text.text():
+            self.text.setText(text)
+        if changed and gone == self.reload.isVisibleTo(self):
+            self.reload.setVisible(not gone)
+        if changed == self.isHidden():
+            self.setVisible(changed)
 
 
 class _Panes(QtWidgets.QWidget):
@@ -1327,13 +1421,13 @@ class _Panes(QtWidgets.QWidget):
         self.box.setContentsMargins(0, 0, 0, 0)
         self.box.setSpacing(12)
         self.box.setSizeConstraint(QtWidgets.QLayout.SizeConstraint.SetMinAndMaxSize)  # (no taller than its boxes
-        for caption, widget in panes:                                                  # get: each caption on its box)
+        for caption, widget, share in panes:                                           # get: each caption on its box)
             column = QtWidgets.QVBoxLayout()
             column.setSpacing(4)
             caption.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
             column.addWidget(caption)
             column.addWidget(widget, 1)
-            self.box.addLayout(column, 1)
+            self.box.addLayout(column, share)  # (its share of the room: the code more than what it prints)
 
     def side_by_side(self) -> bool:
         return self.box.direction() == QtWidgets.QBoxLayout.Direction.LeftToRight
@@ -1357,7 +1451,18 @@ class _Recipes(QtWidgets.QWidget):
     returned or why it failed; Stop ends it.  One runs at a time here, and its tile says so on
     every page.  The device page shows the recipes that use its device; the Recipes page
     (`every`), all of them, a section per file.  `empty` is what is shown instead while there is
-    none.  `opened` says whether a recipe is open (True) or the tiles are shown (False)."""
+    none.  `opened` says whether a recipe is open (True) or the tiles are shown (False).
+
+    Its code (editor.CodeEdit: the recipe's lines of its file, numbered as there) can be changed
+    where the file is yours to change (recipes.edit_blocker) and the box keeps its text as it is
+    (editor.unkeepable): Save or Ctrl+S (also from a parameter) writes them back in its file
+    (recipes.write_span) if the file is still as it was read, and Run saves first, unless the code
+    is not Python (then nothing is saved or run; Save writes it, and says the file's recipes
+    cannot be used until it is fixed).  Edits not saved are never replaced: if the file changes
+    meanwhile, its other lines only, the recipe's are followed (_follow); else a bar says so
+    (Reload, Keep mine), and the window asks before it leaves them (Manager.ask_unsaved).  Open
+    file: all of its file, in a window of its own (FileEditor), at the recipe (saved first, if you
+    say so)."""
 
     opened = Signal(bool)
 
@@ -1367,7 +1472,18 @@ class _Recipes(QtWidgets.QWidget):
         self._recipes: list = []
         self._chosen_key: tuple | None = None  # (file, name) of the recipe open
         self._output_for: tuple | None = None  # of the recipe whose run (or refusal) the output box shows
-        self._code_for: tuple | None = None  # (recipe, its file's mtime) whose code is shown
+        self._code_for: tuple | None = None  # (recipe, its file's stamp) whose code is shown
+        self._shown: recipes.Recipe | None = None  # the recipe whose code the box holds, as last read or saved
+        self._span: tuple | None = None  # the lines of its file the box holds (first, last): what a save replaces
+        self._stamp: tuple | None = None  # the file's stamp (recipes.stamp) when they were read, or last written
+        self._around = ("", "")  # the file's text before and after them, as read with them (for completions)
+        self._clean = ""  # their text as the file has it (what an edit is compared with)
+        self._marks: list = []  # what `insthub check` says of them (complete.Problem), shown while unchanged
+        self._read_only = ""  # why the code cannot be changed here ("" if it can)
+        self._keep_mine = False  # "Keep mine": the next save asks, then writes over the file as it is now
+        self._unfollowed: tuple | None = None  # the file's stamp when they could not be followed (_follow)
+        self._held = False  # saved here: it stays open even if its list no longer has it (renamed, say)
+        self._completer: tuple = (None, None)  # (complete.PyContext, its source) of the code box
         self._run: recipes.Run | None = None  # under way (or ended, until what it returned is read)
         self._checking = False  # asking its devices
         self._stopping = False
@@ -1379,6 +1495,10 @@ class _Recipes(QtWidgets.QWidget):
         # the tiles
         self.warning = ui.label("", wrap=True, select=True)  # the files that cannot be read
         self.warning.setTextFormat(Qt.TextFormat.RichText)
+        self.warning.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
+                                             | Qt.TextInteractionFlag.LinksAccessibleByMouse)
+        self.warning.linkActivated.connect(self._open_broken)
+        self._broken: list = []  # (file, line) of each file the warning links to
         self.notice = QtWidgets.QFrame()
         self.notice.setProperty("notice", "bad")
         inside = QtWidgets.QVBoxLayout(self.notice)
@@ -1407,8 +1527,12 @@ class _Recipes(QtWidgets.QWidget):
                                         "of its own")
         self.stop_button = ui.button("Stop", "stop", slot=self.stop,
                                      tip="End it as Ctrl-C would (its finally blocks run); for good 3 s later")
-        self.open_button = ui.button("Open file", "file", slot=self._open_file, tip="Its file, in your text editor")
-        for button in (self.run_button, self.stop_button, self.open_button):
+        self.open_button = ui.button("Open file", "file", slot=self._open_file,
+                                     tip="All of its file, in a window of its own, to read and change")
+        self.save_button = ui.button("Save", "check", slot=self.save,
+                                     tip="Write your changes to its code into its file (Ctrl+S)")
+        self.save_button.hide()  # (where its code may be changed; it is enabled while there is something to save)
+        for button in (self.save_button, self.run_button, self.stop_button, self.open_button):
             self.head.actions.addWidget(button)
         self.title = ui.label("", "muted", wrap=True, select=True)  # the rest of its docstring
         self.title.setTextFormat(Qt.TextFormat.RichText)
@@ -1417,15 +1541,22 @@ class _Recipes(QtWidgets.QWidget):
         self.params = _Params()
         self.params.submitted.connect(self.run)
         self.code_caption = ui.label("Code", "small")
-        self.code = _code_box()
+        self.code_caption.setTextFormat(Qt.TextFormat.RichText)
+        self.code = _code_box(language="python")
+        self.code.saveRequested.connect(self.save)
+        self.code.dirtyChanged.connect(lambda *_: self._edited())
+        self.code.set_source(self._completions)
+        self.code.set_checker(self._problems)
+        self.disk = _DiskBar(self.reload_code, self.keep_mine)  # (the file changed under edits not saved)
         self.output_caption = ui.label("Output", "small")
         self.output = _code_box("What it prints, then what it returns, appears here.", wrap=True)
-        lines = CODE_LINES * 3 // 2 if every else CODE_LINES  # (the Recipes page has the room)
         for widget in (self.code, self.output):  # as tall as each other: as the room there is
-            widget.setMaximumHeight(_lines_high(widget, lines))
+            if not every:  # (on a device's page, as tall as CODE_LINES at most; the Recipes page: all it has)
+                widget.setMaximumHeight(_lines_high(widget, CODE_LINES))
             widget.setMinimumHeight(_lines_high(widget, 5))
             widget.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Ignored)
-        self.panes = _Panes((self.code_caption, self.code), (self.output_caption, self.output))
+        self.code.setMinimumHeight(_lines_high(self.code, CODE_LINES_LEAST))  # (enough to edit in)
+        self.panes = _Panes((self.code_caption, self.code, 3), (self.output_caption, self.output, 2))
         self.status = ui.label("", "small", wrap=True, select=True)
         self.detail = QtWidgets.QWidget()
         inside = QtWidgets.QVBoxLayout(self.detail)
@@ -1436,10 +1567,17 @@ class _Recipes(QtWidgets.QWidget):
         inside.addWidget(self.about)
         inside.addSpacing(2)
         inside.addWidget(self.params)
+        inside.addWidget(self.disk)
         inside.addWidget(self.panes, 1)
         inside.addWidget(self.status)
-        inside.addStretch()  # (what is left once the boxes are as tall as they get)
+        if not every:
+            inside.addStretch()  # (what is left once the boxes are as tall as they get; the Recipes page: theirs)
         self.detail.hide()
+        save = QAction(self)  # (Ctrl+S also with the focus in a parameter, or on a button)
+        save.setShortcut(QtGui.QKeySequence(QtGui.QKeySequence.StandardKey.Save))
+        save.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        save.triggered.connect(lambda *_: self.save() if self.is_open() and self.code.is_dirty() else None)
+        self.addAction(save)
 
         self.area, content = ui.scroll_page(margins=(0, 0, 0, 0), spacing=0)  # (it scrolls in a window too small)
         content.addWidget(self.listing, 1)
@@ -1471,23 +1609,41 @@ class _Recipes(QtWidgets.QWidget):
     def load(self, found: tuple | None, fresh: bool = False) -> int:
         """Show (recipes, the files that cannot be read) as recipes.available() or for_device() found
         them (None: not known yet).  `fresh`: for another device than before, so the recipe open (and
-        what it printed) goes, unless one runs.  Returns how many recipes there are."""
+        what it printed) goes, unless one runs or its code has edits not saved (the window asks
+        before it opens another device: Manager.ask_unsaved).  Returns how many recipes there are."""
         listed, problems = found if found is not None else ([], [])
-        if fresh and not self.busy():
+        if fresh and not self.busy() and not self.code.is_dirty():
             self._say("")
             self.status.clear()
             self.close_recipe()
         self._recipes = list(listed)
         self._sync_tiles()
-        self.warning.setText("<br>".join(_badge(BAD, p) for p in problems))
+        self._broken = []  # (the files that are not Python now: each with a link that opens it here, to fix it)
+        rows = []
+        for p in problems:
+            row = _badge(BAD, p)
+            if isinstance(p, recipes.FileProblem) and p.unusable and p.line is not None and p.file.is_file():
+                self._broken.append((p.file, p.line))
+                row += f" · <a href='{len(self._broken) - 1}'>Open it here</a>"
+            rows.append(row)
+        text = "<br>".join(rows)
+        if text != self.warning.text():
+            self.warning.setText(text)
         self.notice.setVisible(bool(problems))
         self.empty.setVisible(found is not None and not listed)
         if self.is_open():
-            if self.current() is None and not self.busy() and not self._printed:
+            if self.current() is None and not self.busy() and not self._printed and not self._held \
+                    and not self.code.is_dirty():
                 self.close_recipe()  # (it is gone from its file, and left nothing to read)
             else:
                 self._chosen()
         return len(listed)
+
+    def _open_broken(self, link: str) -> None:
+        """A file that is not Python now (none of its recipes has a tile), in its window, at the line
+        Python stops at."""
+        if link.isdigit() and int(link) < len(self._broken):
+            self.edit_file(*self._broken[int(link)])
 
     def search(self, text: str) -> None:
         """Show only the tiles of the recipes whose names, description, devices or file have `text`."""
@@ -1531,6 +1687,9 @@ class _Recipes(QtWidgets.QWidget):
         r = self._find(key)
         if r is None:
             return
+        if self.is_open() and key != self._chosen_key and not self._may_leave(f"open {r.name}"):
+            return
+        self._held = False
         if key != self._output_for and not self.busy():  # what was printed was another recipe's
             self._notes = ""
             self._say("")
@@ -1545,9 +1704,14 @@ class _Recipes(QtWidgets.QWidget):
         self.opened.emit(True)
 
     def close_recipe(self) -> None:
-        """Back to the tiles (a recipe that runs goes on running: its tile says so)."""
+        """Back to the tiles (a recipe that runs goes on running: its tile says so); first, if its
+        code has edits not saved, the window asks whether to save them."""
         if not self.is_open():
             return
+        r = self.current() or self._shown
+        if not self._may_leave(f"close {r.name}" if r is not None else "close it"):
+            return
+        self._held = False
         key, self._chosen_key = self._chosen_key, None
         focused = self.detail.isAncestorOf(QtWidgets.QApplication.focusWidget())
         self.listing.show()
@@ -1560,21 +1724,32 @@ class _Recipes(QtWidgets.QWidget):
         self.opened.emit(False)
 
     def recipe_menu(self, key: tuple, pos) -> None:
-        """The menu of a recipe's tile: Run, its file, the command that runs it."""
+        """The menu of a recipe's tile (menu_for), at `pos`."""
+        menu = self.menu_for(key)
+        if menu is not None:
+            menu.exec(pos)
+
+    def menu_for(self, key: tuple) -> QtWidgets.QMenu | None:
+        """The menu of a recipe's tile: Run, its file (here, or in your editor), the command that runs it."""
         r = self._find(key)
         if r is None:
-            return
+            return None
         menu = QtWidgets.QMenu(self)
         needs = any(p.required for p in r.params.values())
         run = menu.addAction(ui.icon("start"), "Run..." if needs else "Run")
         run.setEnabled(r.error is None and not self.busy())
         run.setToolTip("Open it to give what it needs" if needs else "Run it with its defaults")
         run.triggered.connect(lambda *_: self._run_from_menu(key, needs))
-        menu.addAction(ui.icon("file"), "Open its file").triggered.connect(lambda *_: self.open_file(r.file))
+        here = menu.addAction(ui.icon("file"), "Open its file")
+        here.setToolTip("In a window of its own, at this recipe, to read and change it")
+        here.triggered.connect(lambda *_: self.edit_file(r.file, r.line))
+        outside = menu.addAction(ui.icon("edit"), "Open in your editor")
+        outside.setToolTip(f"{r.file.name if r.file else 'Its file'}, in your text editor")
+        outside.triggered.connect(lambda *_: self.open_file(r.file))
         menu.addAction(ui.icon("copy"), "Copy the command that runs it").triggered.connect(
             lambda *_: self.window.copy(f"insthub run {r.full_name}"))
         menu.setToolTipsVisible(True)
-        menu.exec(pos)
+        return menu
 
     def _run_from_menu(self, key: tuple, needs: bool) -> None:
         self.open_recipe(key)
@@ -1607,22 +1782,257 @@ class _Recipes(QtWidgets.QWidget):
         self._buttons()
 
     def _refresh_code(self, force: bool = False) -> None:
-        """Show the recipe's code as its file is now (read again when the file changes)."""
-        r = self.current()
+        """Show the recipe's code as its file is now: read again when the file changes (`force`: in
+        any case), unless the box holds edits not saved, which are never replaced: then the bar
+        says that the file changed (Reload, Keep mine)."""
+        r = self.current() or (self._shown if self._held else None)
         if r is None:
             return
-        try:
-            mtime = r.file.stat().st_mtime_ns
-        except OSError:
-            mtime = None
-        if not force and self._code_for == (_key(r), mtime):
+        if self.code.is_dirty():  # (said of the file the code box was read from)
+            shown = self._shown or r
+            now = recipes.stamp(shown.file)
+            if not self._keep_mine:
+                self._follow(now)
+            self.disk.say(shown.file, now != self._stamp and not self._keep_mine)
+            self._caption()
             return
-        self._code_for = _key(r), mtime
-        text = r.source()
-        if text != self.code.toPlainText():
-            self.code.setPlainText(text)
-        self.code_caption.setText(f"Code · {r.file.name}, line {r.line} · {r.where()}")
-        self.code_caption.setToolTip(str(r.file))
+        stamp = recipes.stamp(r.file)
+        if force or self._code_for != (_key(r), stamp):
+            self._load_code(r, keep_place=self._code_for is not None and self._code_for[0] == _key(r))
+        self._caption()
+
+    def _load_code(self, r: recipes.Recipe, keep_place: bool = False) -> None:
+        """Show the code of `r` as its file has it now, to change if it may be (else read-only).
+        `keep_place`: the same recipe again, so the cursor stays on its line."""
+        read = _read_code(r)
+        if read is None:  # its file no longer has it (or changed while it was read): as the list has it, to read
+            self._read_only = "it is not in its file as the file is now"
+            self.code.set_read_only(self._read_only)
+            if self._shown is None or _key(self._shown) != _key(r):
+                self.code.load_text(r.source())
+                self.code.set_first_line(r.span[0])
+                self._shown, self._stamp, self._around, self._marks = r, None, ("", ""), []
+                self._clean = self.code.text_for_save()
+            self._span, self._code_for = None, (_key(r), recipes.stamp(r.file))
+            return
+        self.code.set_read_only(recipes.edit_blocker(r.file))
+        if self.code.is_dirty() or read.text != self.code.text_for_save():
+            self.code.load_text(read.text, keep_place=keep_place)
+        self._read_only = self.code.read_only_reason  # (the file's, else what its text holds: unkeepable)
+        self.code.setAccessibleName(f"The code of {read.recipe.name} ({r.file.name})")
+        self._adopt(read.recipe, read.recipe.span, read.stamp, read.text, (read.before, read.after))
+        self._keep_mine = False
+        self.disk.say(r.file, False)
+        self.code.check_now()
+
+    def _adopt(self, r: recipes.Recipe, span: tuple, stamp, text: str, around: tuple) -> None:
+        """The code box holds lines `span` of the file of `r` (the recipe as read with them), as the
+        file has them at `stamp`, read or written: what a save replaces, `text` (what an edit is
+        compared with), the text `around` them (for completions), what `insthub check` says of them."""
+        self._shown, self._span, self._stamp, self._around, self._clean = r, span, stamp, around, text
+        self._code_for, self._unfollowed = (_key(r), stamp), None
+        self._marks = _marks(r.file, span, text)
+        self.code.set_first_line(span[0])
+
+    def _follow(self, now) -> None:
+        """The file of the code box, which has edits not saved, is now the version `now` (its stamp):
+        if that is not the one its lines were read from, and the recipe's own lines are as they were
+        read (another recipe of the file was changed, a line put above), take where they are now,
+        and the file's version, without a word: a save then writes them there (else the bar says
+        that the file changed).  A version it cannot follow is not read again (_unfollowed)."""
+        r = self._shown
+        if r is None or self._span is None or now is None or now in (self._stamp, self._unfollowed):
+            return
+        read = _read_code(r)
+        if read is None or read.text != self._clean:
+            self._unfollowed = now
+            return
+        self._adopt(read.recipe, read.recipe.span, read.stamp, read.text, (read.before, read.after))
+
+    def _caption(self) -> None:
+        """What the caption of the code says: where it is from, whether it is read-only (and why, on
+        hover), whether it has edits not saved."""
+        r = self._shown
+        if r is None:
+            return
+        parts = [f"Code · {ui.esc(r.file.name)}, line {r.line} · {ui.esc(r.where())}"]
+        if self._read_only:
+            parts.append("read-only")
+        if self.code.is_dirty():
+            parts.append(f"<span style='color:{ui.current().accent}'>&#9679;</span>&nbsp;edited")
+        text = " · ".join(parts)
+        if text != self.code_caption.text():
+            self.code_caption.setText(text)
+        tip = f"{r.file}" + (f"\nRead-only: {self._read_only}" if self._read_only else "")
+        if tip != self.code_caption.toolTip():
+            self.code_caption.setToolTip(tip)
+
+    def _edited(self) -> None:
+        """The code box has edits not saved, or no longer has."""
+        self._caption()
+        self._buttons()
+
+    def _may_leave(self, why: str) -> bool:
+        """Whether the code box may be closed or show another recipe: it has no edits not saved, or
+        the window asked (Manager.ask_unsaved), and they are saved or thrown away now."""
+        return not self.code.is_dirty() or self.window.ask_unsaved(why, [self.code])
+
+    # -- changing the code -------------------------------------------------------------
+    def save(self) -> bool:
+        """Write the code box into its file (Save, Ctrl+S), in place of the lines it was read from:
+        see _save.  What stops it is said below the boxes.  Returns whether it is saved now (or
+        had nothing to save)."""
+        why = self._saving()
+        if why:
+            self._status(f"Not saved: {why}", error=True)
+            self.window.say(f"Not saved: {why}", 8000)
+        return not why
+
+    def _saving(self) -> str:
+        """_save(), and why it failed if it raised (an exception would end the window, and with it
+        what is typed in it)."""
+        try:
+            return self._save()
+        except Exception as e:  # (logged, and said)
+            logging.getLogger("insthub").exception("saving the code of a recipe failed")
+            return ui.error_text(e)
+
+    def _save(self) -> str:
+        """Write the code box into its file, in place of the lines it was read from, if the file is
+        still the version they were read from, or only its other lines changed (_follow); else the
+        bar says that it changed, and nothing is written.  After Keep mine, ask, then in place of
+        the recipe as the file has it now (at its end, if it has none of that name now).  The
+        file is read again at once (Manager.recipes_changed): its tiles and parameters, and the
+        recipe it holds now (under its new name, if it was renamed).  Returns why it is not saved
+        ("" if it is, or there was nothing to save)."""
+        if not self.code.is_dirty():
+            return ""
+        if self._shown is not None:  # (another part of the file changed: its lines are where they are now)
+            self._follow(recipes.stamp(self._shown.file))
+        r, span, stamp = self._shown, self._span, self._stamp
+        if r is None or span is None or self._read_only:
+            return f"its code cannot be changed here: {self._read_only or 'it was not read from its file'}"
+        text = self.code.text_for_save()
+        name = r.file.name
+        if self._keep_mine and recipes.stamp(r.file) != stamp:
+            read = _read_code(r)
+            if read is None:  # (renamed or gone there, or the file is not Python now): at its end, if you say so
+                return self._save_at_end(r, text)
+            if not self.window.confirm(
+                    f"Save over {name}?", f"{name} changed on disk after the code of {r.name} was "
+                    f"read here.\n\nWrite your version of {r.name} in place of {r.name} as the file has it now? "
+                    "The rest of the file stays as it is.", "Save over"):
+                return f"{name} changed on disk, and was not written over"
+            stamp, span = read.stamp, read.recipe.span
+        try:
+            stamp = recipes.write_span(r.file, span[0], span[1], text, stamp)
+        except recipes.ChangedOnDisk as e:
+            self._keep_mine = False
+            self.disk.say(r.file, True)
+            return str(e)
+        except ValueError as e:
+            return str(e)
+        except OSError as e:
+            return _os_error_text(e)
+        self._saved(r, span[0], text, stamp)
+        return ""
+
+    def _save_at_end(self, r: recipes.Recipe, text: str) -> str:
+        """After Keep mine, the file has no recipe of that name now (renamed or deleted there): write
+        the code at the end of the file, if you say so, the rest as it is (else it could be saved
+        nowhere, only thrown away).  Why it is not saved ("" if it is)."""
+        name = r.file.name
+        if not self.window.confirm(
+                f"Add {r.name} to {name}?", f"{name} changed on disk after the code of {r.name} was read here, "
+                f"and it has no recipe {r.name} now.\n\nAdd your code at the end of {name}? The rest of the file "
+                "stays as it is.", "Add at the end"):
+            return f"{name} has no recipe {r.name} now, and your code was not written"
+        try:  # (two blank lines, then the code: recipes.append_source)
+            first, stamp = recipes.append_source(r.file, text, recipes.stamp(r.file))
+        except recipes.ChangedOnDisk as e:
+            self._keep_mine = False
+            self.disk.say(r.file, True)
+            return str(e)
+        except ValueError as e:
+            return str(e)
+        except OSError as e:
+            return _os_error_text(e)
+        self._saved(r, first, text, stamp)
+        return ""
+
+    def _said_saved(self, r: recipes.Recipe, first: int, text: str) -> None:
+        """Say that the code was saved; and if it is not Python, that the file's recipes cannot be used
+        until it is fixed (it is written all the same, as an editor does: it may be fixed later)."""
+        errors = complete.python_problems(text)
+        if not errors:
+            self.window.say(f"Saved {r.file.name}", 3000)
+            if self.status.property("role") == "error":
+                self.status.clear()  # (why it was not saved, or was saved broken, before: over now)
+            return
+        said = (f"Saved {r.file.name}, but line {first + errors[0].line - 1}: {errors[0].message}: none of its "
+                "recipes can be used until it is fixed")
+        self._status(said, error=True)
+        self.window.say(said, 8000)
+
+    def _saved(self, r: recipes.Recipe, first: int, text: str, stamp: tuple) -> None:
+        """The code box was written to lines `first`... of the file of `r`, which is now `stamp`: it
+        holds them now, as the recipe the file has there (under its new name, if it was renamed);
+        then that is said (_said_saved)."""
+        written = text.removesuffix("\n").split("\n") if text else []
+        span = (first, first + len(written) - 1)
+        self._keep_mine, self._held = False, True
+        self.disk.say(r.file, False)
+        self.code.mark_saved()
+        read = recipes.read_span(r.file, r.name, span, r.origin, r.python)  # (and so the window's list)
+        fresh = read.recipe if read is not None and read.recipe is not None else r
+        if self._chosen_key == _key(r):
+            self._chosen_key = _key(fresh)
+        self._adopt(fresh, span, stamp, text, (read.before, read.after) if read is not None else self._around)
+        self.code.check_now()
+        self.window.recipes_changed(self._shown)  # (renders: this page shows it as it is now)
+        self._chosen()
+        self._said_saved(r, first, text)
+
+    def reload_code(self) -> None:
+        """Show the code as its file has it now (the bar's Reload): the edits here are thrown away."""
+        r = self._shown
+        if r is not None:
+            if _read_code(r) is None:
+                self.window.say(f"{r.file.name} has no {r.name} now: your code is kept (Keep mine, Save: "
+                                "at its end)", 8000)
+                return
+            self._load_code(r, keep_place=True)
+            self._caption()
+            self._buttons()
+            self.window.recipes_changed(r)
+
+    def keep_mine(self) -> None:
+        """Keep the edits, although the file changed on disk (the bar's Keep mine): saving asks first."""
+        self._keep_mine = True
+        self.disk.hide()
+        self._status("Your changes are kept: saving asks before it writes them over the recipe in its file")
+
+    def _completions(self, text: str, pos: int, explicit: bool):
+        """What the code box offers (complete.python_source): from the devices the window knows, with
+        the rest of the file around the code, as read with it, so that its imports and the devices
+        its top level names are known too."""
+        r = self._shown
+        current = self.current()
+        context = self.window.python_context(tuple(current.params) if current is not None else (),
+                                             str(r.file) if r is not None else None)
+        if context is not self._completer[0]:  # (the same while nothing changed: it keeps its cache)
+            self._completer = context, complete.python_source(context)
+        before, after = self._around
+        found = self._completer[1](before + text + after, len(before) + pos, explicit)
+        if not found or found[0] < len(before):
+            return None
+        return found[0] - len(before), found[1]
+
+    def _problems(self, text: str) -> list:
+        """What is wrong with the code box: what makes it not Python, as it is typed; while it is as
+        its file has it, what `insthub check` says of it too (_marks)."""
+        found = complete.python_problems(text)
+        return found or (list(self._marks) if text == self._clean else [])
 
     def _buttons(self) -> None:
         r = self.current()
@@ -1632,18 +2042,45 @@ class _Recipes(QtWidgets.QWidget):
             self.run_button.setIcon(ui.icon("start", ui.current().on_accent if can_run else None))
         run = self._run
         self.stop_button.setEnabled(run is not None and not run.done() and not run.stopping)  # (see stop)
-        self.open_button.setEnabled(r is not None and r.file is not None)
+        shown = r or self._shown  # (its file may be one that cannot be read now: open it to fix it)
+        self.open_button.setEnabled(shown is not None and shown.file is not None)
+        self.save_button.setVisible(self._shown is not None and not self._read_only)  # (Save: always there to
+        self.save_button.setEnabled(self.code.is_dirty())                               # change, as in a file's window)
         if r is not None:
             self.head.pill.set(*recipe_state(self.window, r)[:2])
+        elif self._shown is not None and self.is_open() and not self.busy():
+            self.head.pill.set(BAD, "cannot be used")  # (not in its file's recipes now: renamed, or the file broken)
 
     def open_file(self, path: Path | None) -> None:
+        """A recipes file, in your text editor."""
         if path is not None and not open_path(path):
             self.window.say(f"Cannot open {path}")
 
+    def edit_file(self, path: Path | None, line: int | None = None) -> None:
+        """A recipes file, in a window of its own (FileEditor), at `line` if given."""
+        if path is not None:
+            self.window.edit_file(path, line, kind="recipes")
+
     def _open_file(self) -> None:
-        r = self.current()
-        if r is not None:
-            self.open_file(r.file)
+        """Open file: all of the recipe's file, at it; first, if its code here has edits not saved,
+        whether to save them (else the file's window would show it without them, and the one saved
+        second would be refused)."""
+        r = self.current() or self._shown
+        if r is None or r.file is None:
+            return
+        if self.code.is_dirty() and not self.window.ask_unsaved(f"open {r.file.name}", [self.code]):
+            return
+        r = self.current() or self._shown  # (saved: where it is now)
+        self.edit_file(r.file, r.line)
+
+    def unsaved_copy(self) -> tuple | None:
+        """(the file of the code box, the file's text with the box's code in it) while it has edits
+        not saved: the copy the window keeps when the program ends without asking (Manager._shutdown)."""
+        r = self._shown
+        if r is None or r.file is None or self._span is None or not self.code.is_dirty():
+            return None
+        before, after = self._around
+        return r.file, before + self.code.text_for_save() + after
 
     def _say(self, text: str) -> None:
         """Show `text` in the output box.  If it goes on from what is there (a Run keeps only the last
@@ -1679,9 +2116,7 @@ class _Recipes(QtWidgets.QWidget):
 
     def _status(self, text: str, error: bool = False) -> None:
         self.status.setText(ui.esc(text) + (f" · {ui.esc(self._notes)}" if self._notes and not error else ""))
-        self.status.setProperty("role", "error" if error else "small")
-        self.status.style().unpolish(self.status)
-        self.status.style().polish(self.status)
+        ui.restyle(self.status, role="error" if error else "small")
 
     # -- running ---------------------------------------------------------------
     def run(self) -> None:
@@ -1689,6 +2124,29 @@ class _Recipes(QtWidgets.QWidget):
         r = self.current()
         if r is None or r.error or self.busy():
             return
+        if self.code.is_dirty():  # (a run reads the file: what it runs is saved first)
+            errors = complete.python_problems(self.code.toPlainText())
+            if errors:  # (saved, the file's recipes could none of them be used: nothing is written, nor run)
+                p = errors[0]
+                self._output_for, self._notes = _key(r), ""
+                self._say(f"Nothing ran, and nothing was saved: line {(self._span or r.span)[0] + p.line - 1}: "
+                          f"{p.message}")
+                self._status(f"{r.name}: not run", error=True)
+                self.code.go_to(p.line, p.col)
+                self.code.setFocus(Qt.FocusReason.OtherFocusReason)
+                self._buttons()
+                return
+            why = self._saving()
+            fresh = self.current()
+            if why or fresh is None or fresh.error:
+                self._output_for, self._notes = _key(fresh or r), ""
+                self._say(f"Nothing ran: it could not be saved first: {why}" if why else
+                          f"Nothing ran: {fresh.error}" if fresh is not None else
+                          f"Nothing ran: {r.file.name} has no recipe {r.name} now")
+                self._status(f"{r.name}: not run", error=True)
+                self._buttons()
+                return
+            r = fresh
         self._output_for = _key(r)
         values: dict = {}
         try:
@@ -1985,10 +2443,7 @@ class DevicePage(_Page):
         live_ok, why = self.window.can_view(s, d)
         self.live.setEnabled(reachable and live_ok)
         self.live.setToolTip("Live plots of its streams, in a window of their own" if live_ok else why)
-        if self.pause.property("kind") != ("primary" if paused else None):  # a paused device stands out: Resume
-            self.pause.setProperty("kind", "primary" if paused else None)
-            self.pause.style().unpolish(self.pause)
-            self.pause.style().polish(self.pause)
+        ui.restyle(self.pause, kind="primary" if paused else None)  # a paused device stands out: Resume
         self.pause.setIcon(ui.icon("start" if paused else "pause", "on_accent" if paused else None))
         self.edit_file.setVisible(editable)
         if editable:
@@ -2083,12 +2538,16 @@ class _NoRecipes(QtWidgets.QFrame):
             "command on a device's page, then <b>Save as recipe...</b>", "muted", wrap=True, select=True)
         text.setTextFormat(Qt.TextFormat.RichText)
         box.addWidget(text)
-        example = _code_box()
+        lines = len(_EXAMPLE.splitlines())
+        example = editor.CodeEdit("python", read_only=True, gutter=False, fit_lines=(lines, lines))
         example.setPlainText(_EXAMPLE.rstrip("\n"))
-        example.setFixedHeight(_lines_high(example, len(_EXAMPLE.splitlines())))
         box.addWidget(example)
         buttons = QtWidgets.QHBoxLayout()
-        buttons.addWidget(ui.button("Open the recipes folder", "folder", kind="primary", slot=page.open_folder,
+        buttons.setSpacing(8)
+        self.new_button = ui.button("New recipe file...", "plus", kind="primary", slot=page.new_file,
+                                    tip="A .py file in your recipes folder, opened here to write recipes in")
+        buttons.addWidget(self.new_button)
+        buttons.addWidget(ui.button("Open the recipes folder", "folder", slot=page.open_folder,
                                     tip="Write a .py file in it with your text editor (it is made if missing)"))
         buttons.addStretch(1)
         box.addSpacing(4)
@@ -2109,10 +2568,14 @@ class RecipesPage(_Page):
         self.search.setClearButtonEnabled(True)
         self.search.addAction(ui.icon("search", "muted"), QtWidgets.QLineEdit.ActionPosition.LeadingPosition)
         self.search.setMinimumWidth(240)
+        self.new_button = ui.button("New recipe file...", "plus", slot=self.new_file,
+                                    tip=f"A .py file in your recipes folder, {recipes.folder()}, opened here to write "
+                                        "recipes in")
         self.folder_button = ui.button("Open folder", "folder", slot=self.open_folder,
                                        tip=f"Your recipes folder, {recipes.folder()}: each .py file in it holds "
                                            "recipes")
         self.header.actions.addWidget(self.search)
+        self.header.actions.addWidget(self.new_button)
         self.header.actions.addWidget(self.folder_button)
         self.view = _Recipes(window, _NoRecipes(self), every=True)
         self.view.opened.connect(self._opened)
@@ -2129,6 +2592,7 @@ class RecipesPage(_Page):
         count = self.view.load(found)
         files = len({r.file for r in found[0]}) if found else 0
         self.search.setVisible(bool(count))
+        self.new_button.setVisible(found is None or bool(count))  # (else the page says what one is, with it)
         self.header.subtitle.setText(
             "Reading the recipes..." if found is None else
             "Snippets you keep as Python functions, to run by name" if not count else
@@ -2145,6 +2609,49 @@ class RecipesPage(_Page):
             return
         if not open_path(folder):
             self.window.say(f"Cannot open {folder}")
+
+    def new_file(self) -> None:
+        """A new recipes file in your folder (made first, if it is missing), its name asked: what
+        recipes writes at the top of one, then opened in a window of its own to write recipes in.
+        A name a file has already is refused, as one that cannot hold recipes (_new_file_problem)."""
+        folder = recipes.folder()
+        name, ok = QtWidgets.QInputDialog.getText(self, "New recipe file", f"The name of the file, in {folder}:",
+                                                  text="")
+        if not ok or not name.strip():
+            return
+        path = folder / f"{name.strip().removesuffix('.py')}.py"
+        why = _new_file_problem(name.strip(), path)
+        if why:
+            QtWidgets.QMessageBox.warning(self, "New recipe file", why)
+            return
+        try:
+            recipes.write_source(path, recipes._NEW_FILE + "\n\n", None)  # (None: only while no file has the name)
+        except (OSError, ValueError) as e:
+            QtWidgets.QMessageBox.warning(self, "New recipe file", f"Cannot make {path}: {e}")
+            return
+        self.window.recipes_changed(file=path)
+        opened = self.window.edit_file(path, kind="recipes")
+        if opened is not None:
+            opened.go_to(opened.code.blockCount())  # (where the first recipe goes)
+
+
+def _new_file_problem(name: str, path: Path) -> str:
+    """Why a new recipes file cannot be `path`, named `name` as typed ("" if it can): its name is
+    a Python module's, as recipes files beside it import it; one that starts with _ holds no
+    recipes (recipes.your_files); one that hides a module from the recipes, or a file that is
+    there already, is not taken."""
+    stem = path.stem
+    if not stem.isidentifier() or keyword.iskeyword(stem) or Path(name).name != name:  # (no folder in it)
+        return (f"“{name}” cannot be the name of a recipes file: it is used as the name of a Python module, so "
+                "it is letters, digits and _, as lab or bench_2.")
+    if stem.startswith("_"):
+        return f"{path.name} would hold no recipes: insthub reads no file whose name starts with _."
+    if path.exists() or path.is_symlink():
+        return f"{path.parent} has a file {path.name} already: open it from its section, or choose another name."
+    if recipes._hides_module(path):
+        return (f"{path.name} would hide Python's module {stem} from your recipes, which import from their own "
+                "folder first: choose another name.")
+    return ""
 
 
 # ---------------------------------------------------------------- AI agents and Settings
@@ -2335,9 +2842,13 @@ class SettingsPage(_Page):
         for key, title in (("runtime", "Running servers"), ("devices", "Devices on other computers"),
                            ("services", "Background services"), ("settings", "Settings of this window")):
             open_button = ui.button("Open", "folder" if key in ("runtime", "services") else "file",
-                                    slot=lambda key=key: self._open(key))
+                                    slot=lambda key=key: self._open(key),
+                                    tip="In your file manager" if key in ("runtime", "services") else
+                                    "In your text editor")
             extra = [ui.button("Add...", "plus", tip="Add devices of a server on another computer",
-                               slot=window.remote_dialog)] if key == "devices" else []
+                               slot=window.remote_dialog),
+                     ui.button("Edit", "edit", tip="Here, in colour, with what it may hold offered as you type",
+                               slot=self._edit_devices)] if key == "devices" else []
             row = _setting(title, "", *extra, open_button)
             self.paths[key] = row.hint
             box3.addWidget(row)
@@ -2388,14 +2899,32 @@ class SettingsPage(_Page):
 
     def _open(self, key: str) -> None:
         path = self._locations()[key]
-        if key == "devices" and not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("# Devices on other computers, found by name from this one:\n#\n# [devices]\n"
-                            '# awg = "tcp://192.168.1.20:8701"\n')
+        if key == "devices" and not self._devices_file(path):
+            return
         if not path.exists():
             self.window.say(f"{path} does not exist yet")
         elif not open_path(path):
             self.window.say(f"cannot open {path}")
+
+    def _edit_devices(self) -> None:
+        """devices.toml in a window of its own (made first, if it is missing)."""
+        path = self._locations()["devices"]
+        if self._devices_file(path):
+            self.window.edit_file(path, kind="devices")
+
+    def _devices_file(self, path: Path) -> bool:
+        """Make devices.toml if it is missing, with a few lines that say what it holds; False if it
+        cannot be made (said)."""
+        if path.exists():
+            return True
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("# Devices on other computers, found by name from this one:\n#\n# [devices]\n"
+                            '# awg = "tcp://192.168.1.20:8701"\n')
+        except OSError as e:
+            self.window.say(f"Cannot make {path}: {e}", 8000)
+            return False
+        return True
 
     def _install(self) -> None:
         self.window.act("Adding insthub to the applications menu", lambda: launcher.install(desktop=True),
@@ -2532,6 +3061,435 @@ class Sidebar(QtWidgets.QWidget):
             lines.append(f"<span style='color:{ui.STATUS[BUSY]}'>&#9679;</span>&nbsp;"
                          "<a href='settings'>This window runs older code</a>")
         self.summary.setText("<br>".join(lines))
+
+
+# ---------------------------------------------------------------- a file, in a window of its own
+FILE_POLL_MS = 1000  #: how often a file open in its window is looked at, for changes made elsewhere
+PROBLEMS_SHOWN = 3  #: problems listed under a file's text, at most (each is underlined in it)
+_LANGUAGES = {".py": "python", ".toml": "toml"}
+
+
+class FileEditor(QtWidgets.QDialog):
+    """A file in a window of its own, to read and change all of it: a recipes file (`kind`
+    "recipes"), a server's file ("server": its .toml config, or its .py), devices.toml
+    ("devices"), any other (""): in colour (editor.CodeEdit), its lines numbered, what it may hold
+    offered as you type (complete.py: the devices the window knows, insthub's keys, the drivers the
+    extensions offer and their arguments), and what is wrong underlined and listed below it (a
+    click goes there).  One per file: Manager.edit_file.
+
+    Save (Ctrl+S) writes it in one step if the file is still the version shown; else it asks
+    first (it was changed elsewhere meanwhile).  It is written by recipes.write_text: a .py file
+    as Python reads it (its encoding and BOM kept), any other as UTF-8, either with its line ends;
+    a link stays a link, a file that is read-only is not written (nor a recipes file another user
+    may change: recipes.edit_blocker, then it is only shown).  Then the window takes it in:
+    recipes are read again, a server that runs the file may be restarted (it asks), devices.toml
+    is read again.  It looks at the file every second (FILE_POLL_MS): a change made elsewhere is
+    shown at once while nothing is edited here; else a bar says so (Reload, Keep mine).  Closing it
+    with edits not saved asks first (Manager.ask_unsaved), as quitting the window does."""
+
+    def __init__(self, window: Manager, path: Path, kind: str = ""):
+        super().__init__(window, Qt.WindowType.Window)
+        stamp, text = recipes.read_text(path)  # (first: a file that cannot be read is not opened: edit_file)
+        self.window, self.path, self.kind = window, path, kind
+        self.key = self.key_of(path)
+        self._stamp = stamp  # the file's stamp when the text shown was read, or last written
+        self._clean = text  # that text (what the checks of `insthub check` are about)
+        self._kept_over: tuple | None = None  # Keep mine: (the file's stamp then,): a later change is said again
+        self._marks: list = []  # what `insthub check` says of a recipes file (complete.Problem)
+        self._made: tuple = (None, None)  # (what the completions were made from, their source)
+        self._text = ""  # the text completions were last asked for (_args_of reads its tables)
+        self._tables: tuple = ("", {})  # (a text, its [devices] tables): of the last text that could be read
+        self._servers_seen: tuple = (-math.inf, [])  # (when, the servers that run this file)
+        self._asked = False  # (closing without asking: the window asked, or quits)
+        self._locked = recipes.edit_blocker(path, others=kind == "recipes")  # (not yours to write, say)
+        self._read_only: str | None = None  # (that, or what its text holds; None until _shown says which)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setWindowTitle(f"{path.name}[*] - insthub")  # ([*]: a mark while it has changes not saved)
+        self.resize(900, 640)
+
+        self.header = h = _Header(path.name)
+        h.title.setProperty("role", "h2")
+        h.title.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        h.badge.set_text("READ-ONLY")
+        h.subtitle.setText(" · ".join(ui.esc(x) for x in (path.parent, self._what()) if x))
+        self.open_button = ui.button("Open in your editor", "edit", tip=f"{path.name}, in your text editor",
+                                     slot=self.open_outside)
+        self.save_button = ui.button("Save", "check", kind="primary", tip="Write it to its file (Ctrl+S)",
+                                     slot=self.save)
+        for button in (self.open_button, self.save_button):
+            h.actions.addWidget(button)
+        self.disk = _DiskBar(self.reload, self.keep_mine, "it", "the file as it is now")
+        self.code = editor.CodeEdit(_LANGUAGES.get(path.suffix.lower(), "text"), source=self._complete,
+                                    checker=self._check)
+        self.code.set_read_only(self._locked)
+        self.code.setAccessibleName(path.name)
+        self.code.saveRequested.connect(self.save)
+        self.code.dirtyChanged.connect(lambda *_: self._edited())
+        self.problems = ui.label("", "small", wrap=True)  # (a link per problem: a click goes there)
+        self.problems.setTextFormat(Qt.TextFormat.RichText)
+        self.problems.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse
+                                              | Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.problems.linkActivated.connect(self._go_to_problem)
+        self.problems.hide()
+        self.status = ui.label("", "small", wrap=True, select=True)
+        self.close_button = ui.button("Close", tip="Close this window (it asks first about changes not saved)",
+                                      slot=self.close)
+        for button in (self.open_button, self.save_button, self.close_button):
+            button.setAutoDefault(False)  # (Enter belongs to the text)
+        bottom = QtWidgets.QHBoxLayout()
+        bottom.setSpacing(10)
+        bottom.addWidget(self.status, 1)
+        bottom.addWidget(self.close_button, 0, Qt.AlignmentFlag.AlignBottom)
+        box = QtWidgets.QVBoxLayout(self)
+        box.setContentsMargins(22, 18, 22, 16)
+        box.setSpacing(10)
+        box.addWidget(self.header)
+        box.addWidget(self.disk)
+        box.addWidget(self.code, 1)
+        box.addWidget(self.problems)
+        box.addLayout(bottom)
+        for keys, slot in ((QtGui.QKeySequence.StandardKey.Save, self.save),
+                           (QtGui.QKeySequence.StandardKey.Close, self.close)):  # (Ctrl+S also with the
+            action = QAction(self)                                             # focus on a button)
+            action.setShortcut(QtGui.QKeySequence(keys))
+            action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            action.triggered.connect(lambda *_, slot=slot: slot())
+            self.addAction(action)
+        self._timer = QtCore.QTimer(self)
+        self._timer.setInterval(FILE_POLL_MS)
+        self._timer.timeout.connect(self._look)
+        self._scroll = QtCore.QTimer(self)  # (once it is laid out: see go_to)
+        self._scroll.setSingleShot(True)
+        self._scroll.timeout.connect(self._scroll_to_cursor)
+        self._shown(stamp, text)
+
+    @staticmethod
+    def key_of(path: Path) -> str:
+        """What a file is known by, whatever the path to it: one window per file."""
+        try:
+            real = path.expanduser().resolve()
+        except (OSError, RuntimeError):
+            real = path.expanduser().absolute()
+        return os.path.normcase(str(real))
+
+    # -- what callers use ----------------------------------------------------------
+    def go_to(self, line: int, col: int = 0) -> None:
+        """Put the cursor on line `line` (from 1), at column `col` (from 0), the line near the top."""
+        self.code.go_to(line, col)
+        self.code.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._scroll_to_cursor()
+        self._scroll.start(0)
+
+    def save(self) -> bool:
+        """Write the text into its file (Save, Ctrl+S): see the class docstring.  What stops it is
+        said at the bottom.  Returns whether it is saved now (or had nothing to save)."""
+        try:
+            why = self._save()
+        except Exception as e:  # (logged, and said: an exception would end the window, and what is typed)
+            logging.getLogger("insthub").exception("saving %s failed", self.path)
+            why = ui.error_text(e)
+        if why:
+            self._say(f"Not saved: {why}", error=True)
+        return not why
+
+    def reload(self) -> None:
+        """The file as it is now (the bar's Reload): the edits here are thrown away."""
+        try:
+            stamp, text = recipes.read_text(self.path)
+        except (OSError, ValueError, SyntaxError) as e:
+            self._say(f"Cannot read {self.path.name}: {getattr(e, 'strerror', None) or e}", error=True)
+            return
+        self._shown(stamp, text, keep_place=True)
+        self._say(f"Reloaded {self.path.name}")
+
+    def keep_mine(self) -> None:
+        """Keep the edits, although the file changed on disk (the bar's Keep mine): saving asks first."""
+        self._kept_over = (recipes.stamp(self.path),)  # (a tuple: the file may be gone, its stamp None)
+        self.disk.hide()
+        self._say("Your changes are kept: saving asks before it writes them over the file as it is now")
+
+    def open_outside(self) -> None:
+        if not open_path(self.path):
+            self._say(f"Cannot open {self.path} in another program", error=True)
+
+    def close_now(self) -> None:
+        """Close without asking (the window asked already, or quits)."""
+        self._asked = True
+        self.close()
+
+    # -- the text and the file -----------------------------------------------------
+    def _what(self) -> str:
+        """What the file is, in a few words, under its name."""
+        if self.kind == "recipes":
+            return "your recipes" if recipes._same_file(self.path.parent, recipes.folder()) else "recipes"
+        if self.kind == "server":
+            names = ", ".join(dict.fromkeys(s.name for s in self._servers()))
+            what = "the code" if self.path.suffix == ".py" else "the config"
+            return f"{what} of {names}" if names else f"{what} of a server"
+        return "devices on other computers, found by name from here" if self.kind == "devices" else ""
+
+    def _shown(self, stamp, text: str, keep_place: bool = False) -> None:
+        """Show the file's text as read with `stamp`: not dirty, no bar; read-only if it holds what
+        the editor cannot keep as it is (editor.unkeepable: CodeEdit.read_only_reason says so)."""
+        self._stamp, self._clean, self._kept_over = stamp, text, None
+        if self.code.is_dirty() or text != self.code.text_for_save():
+            self.code.load_text(text, keep_place=keep_place)
+        why = self.code.read_only_reason  # (the file's, else what its text holds)
+        if why != self._read_only:
+            self._read_only = why
+            self.header.badge.setToolTip(f"It cannot be changed here: {why}")
+            self.header.badge.setVisible(bool(why))
+            self.save_button.setVisible(not why)
+        if why and not self._locked:
+            self._say(f"Read-only: {why}")
+        if self.kind == "recipes":
+            self._marks = _marks(self.path, (1, text.count("\n") + 1), text)
+        self.disk.say(self.path, False)
+        self.code.check_now()
+        self._edited()
+
+    def _look(self) -> None:
+        """Look at the file (every FILE_POLL_MS): changed elsewhere, it is shown as it is now while
+        nothing is edited here; else the bar says so (not again after Keep mine, until it changes
+        again)."""
+        now = recipes.stamp(self.path)
+        if now == self._stamp:
+            self.disk.say(self.path, False)
+            return
+        if now is not None and not self.code.is_dirty():
+            try:
+                stamp, text = recipes.read_text(self.path)
+            except (OSError, ValueError, SyntaxError):
+                stamp = None  # (not text now, or not readable: the bar says that it changed)
+            if stamp == now:  # (else it changed again while it was read: looked at again in a second)
+                self._shown(stamp, text, keep_place=True)
+                return
+            if stamp is not None:
+                return
+        self.disk.say(self.path, (now,) != self._kept_over, gone=now is None)
+
+    def _save(self) -> str:
+        """Write the text, if the file is still the version shown (else ask first); then the window
+        takes it in (_saved).  Returns why it is not saved ("" if it is, or had nothing to save)."""
+        name = self.path.name
+        if self._read_only:
+            return f"it cannot be changed here: {self._read_only}"
+        if not self.code.is_dirty():
+            return ""
+        stamp, now = self._stamp, recipes.stamp(self.path)
+        if now != stamp:  # changed elsewhere since it was read: ask (Keep mine said it would)
+            gone = now is None
+            if not self.window.confirm(
+                    f"Write {name} again?" if gone else f"Save over {name}?",
+                    f"{name} is not on disk any more.\n\nWrite your version of it again?" if gone else
+                    f"{name} changed on disk after it was read here.\n\nWrite your version over it? What was "
+                    "changed there is then lost; Cancel, then Reload, to see it first.",
+                    "Write it" if gone else "Save over", self):
+                return f"{name} changed on disk, and was not written over"
+            stamp = now
+        text = self.code.text_for_save()
+        try:
+            stamp = recipes.write_text(self.path, text, stamp)
+        except recipes.ChangedOnDisk as e:
+            self._look()  # (the bar)
+            return str(e)
+        except ValueError as e:
+            return str(e)
+        except OSError as e:
+            return _os_error_text(e)
+        self._stamp, self._clean, self._kept_over = stamp, text, None
+        self.code.mark_saved()
+        self.disk.say(self.path, False)
+        self._say(f"Saved {name}")
+        self._saved()
+        return ""
+
+    def _saved(self) -> None:
+        """The file was written: the window takes it in, as what it is (`kind`)."""
+        if self.kind == "recipes":
+            self._marks = _marks(self.path, (1, self._clean.count("\n") + 1), self._clean)
+            self.code.check_now()
+            self.window.recipes_changed(file=self.path)  # (its tiles, and a recipe of it open, now)
+        elif self.kind == "devices":
+            self.window.refresh()
+        elif self.kind == "server":
+            self._offer_restart()
+
+    def _servers(self) -> list:
+        """The servers the window knows that run this file (looked for at most once a second)."""
+        when, found = self._servers_seen
+        if time.monotonic() - when > 1:
+            found = [s for s in self.window.servers.values()
+                     if (f := server_file(s)) is not None and recipes._same_file(f, self.path)]
+            self._servers_seen = time.monotonic(), found
+        return found
+
+    def _offer_restart(self) -> None:
+        """After a server's file is saved: restart a server that runs it, if you say so (one the
+        window can restart: a service, or one it started); else say how the change comes into use.
+        A file that is wrong as saved (not TOML, a key config refuses, not Python) is no restart's:
+        the server would stop, and not start again from it."""
+        self._servers_seen = (-math.inf, [])
+        name = self.path.name
+        # (a service that does not run reads the file when it starts: nothing to restart)
+        running = [s for s in self._servers() if s.origin == "local"]
+        problems = complete.python_problems(self._clean) if self.path.suffix == ".py" else \
+            complete.toml_problems(self._clean, "server")
+        errors = [p for p in problems if p.severity == "error"]
+        if running and errors:
+            self._say(f"Saved {name}, but line {errors[0].line}: {errors[0].message}: not restarted, as "
+                      f"{', '.join(dict.fromkeys(s.name for s in running))} could not start from it", error=True)
+            return
+        for s in running:
+            if not (s.service or self.window.started_here(s.pid)):
+                self._say(f"Saved {name}; restart {s.name} where you started it, to use it")
+            elif self.window.confirm(f"Restart {s.name}?", f"Saved {name}. Restart {s.name} now, to use it?\n\n"
+                                     "Programs using it get an error for calls under way, then reconnect by "
+                                     "themselves.", "Restart now", self):
+                self.window.restart_server(s, after=f"saved {name}")
+            else:
+                self._say(f"Saved {name}; restart {s.name} to use it")
+
+    def _edited(self) -> None:
+        """The text has edits not saved, or no longer has."""
+        dirty = self.code.is_dirty()
+        h = self.header
+        if dirty and h.pill.isHidden():
+            h.pill.set(BUSY, "edited")
+            self.status.clear()
+        h.pill.setVisible(dirty)
+        self.save_button.setEnabled(dirty)
+        self.setWindowModified(dirty)  # (the title's mark: in the taskbar too)
+
+    def unsaved_copy(self) -> tuple | None:
+        """(its file, its text) while it has edits not saved: the copy the window keeps when the
+        program ends without asking (Manager._shutdown)."""
+        return (self.path, self.code.text_for_save()) if self.code.is_dirty() else None
+
+    def _say(self, text: str, error: bool = False) -> None:
+        self.status.setText(text)
+        ui.restyle(self.status, role="error" if error else "small")
+
+    # -- completions and problems ----------------------------------------------------
+    def _complete(self, text: str, pos: int, explicit: bool):
+        """What the text offers here (complete.py), from what the window knows now."""
+        self._text = text
+        source = self._source()
+        return source(text, pos, explicit) if source is not None else None
+
+    def _source(self):
+        """The completions' source for this file: made anew only when what it is made from changed
+        (the devices described, the drivers offered), so that it keeps its cache."""
+        if self.code.language == "python":
+            key = self.window.python_context((), str(self.path))
+            same = key is self._made[0]
+        elif self.kind in ("server", "devices") and self.code.language == "toml":
+            servers = self._servers() if self.kind == "server" else \
+                [s for s in self.window.servers.values() if s.origin == "remote"]
+            key = (self.kind, self.window.driver_offers() if self.kind == "server" else (),
+                   tuple((s.key, id(s.probe), tuple(s.device_names())) for s in servers))
+            same = key == self._made[0]
+        else:
+            return None
+        if not same:
+            if self.code.language == "python":
+                source = complete.python_source(key)
+            elif self.kind == "server":
+                devices: dict[str, dict] = {}
+                for s in self._servers():
+                    for name in s.device_names():
+                        devices.setdefault(name, s.device(name) or {})
+                source = complete.toml_source(complete.TomlContext(drivers=key[1], devices=devices,
+                                                                   args_of=self._args_of))
+            else:
+                known = dict.fromkeys(name for _, _, names in key[2] for name in names)  # (on other computers)
+                source = complete.toml_source(complete.TomlContext(kind="devices", devices={n: {} for n in known}))
+            self._made = key, source
+        return self._made[1]
+
+    def _args_of(self, driver: str):
+        """The arguments of a driver's constructor (Manager.constructor_args: None until a worker has
+        read them), from the folder its table says (`path`, from the config's folder)."""
+        folder = ""
+        if self._tables[0] != self._text:
+            try:
+                devices = tomllib.loads(self._text).get("devices")
+                self._tables = self._text, devices if isinstance(devices, dict) else {}
+            except tomllib.TOMLDecodeError:
+                self._tables = self._text, self._tables[1]  # (half typed: the tables as they last were)
+        for spec in self._tables[1].values():
+            if isinstance(spec, dict) and spec.get("driver") == driver and isinstance(spec.get("path"), str):
+                folder = spec["path"]
+                break
+        return self.window.constructor_args(driver, folder, self.path.parent)
+
+    def _check(self, text: str) -> list:
+        """What is wrong with the text (each underlined), listed below it: what makes it not Python
+        or not TOML, as typed; what config says of a server file or devices.toml; while a recipes
+        file is as saved, what `insthub check` says of it."""
+        language = self.code.language
+        if language == "python":
+            found = complete.python_problems(text)
+            if not found and self.kind == "recipes" and text == self._clean:
+                found = list(self._marks)
+        elif language == "toml":
+            found = complete.toml_problems(text, {"server": "server", "devices": "devices"}.get(self.kind, "toml"))
+        else:
+            found = []
+        self._list_problems(found)
+        return found
+
+    def _list_problems(self, problems: list) -> None:
+        rows = []
+        for p in problems[:PROBLEMS_SHOWN]:
+            colour = ui.STATUS[BAD if p.severity == "error" else BUSY]
+            rows.append(f"<span style='color:{colour}'>&#9679;</span>&nbsp;<a href='{p.line}:{p.col}'>Line {p.line}</a>"
+                        f": {ui.esc(p.message)}")
+        if len(problems) > PROBLEMS_SHOWN:
+            rows.append(f"and {len(problems) - PROBLEMS_SHOWN} more, underlined in the text")
+        text = "<br>".join(rows)
+        if text != self.problems.text():
+            self.problems.setText(text)
+        self.problems.setVisible(bool(rows))
+
+    def _go_to_problem(self, link: str) -> None:
+        line, _, col = link.partition(":")
+        if line.isdigit():
+            self.go_to(int(line), int(col) if col.isdigit() else 0)
+
+    def _scroll_to_cursor(self) -> None:
+        """The cursor's line a few lines from the top, if it is not in sight."""
+        bar, line = self.code.verticalScrollBar(), self.code.textCursor().blockNumber()
+        rect = self.code.cursorRect()
+        if not self.code.viewport().rect().contains(rect.center()) or bar.value() > line:
+            bar.setValue(max(0, line - 3))
+
+    # -- the window ----------------------------------------------------------------
+    def showEvent(self, event) -> None:
+        self._timer.start()
+        super().showEvent(event)
+
+    def hideEvent(self, event) -> None:
+        self._timer.stop()
+        super().hideEvent(event)
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key.Key_Escape:  # (the text takes its own Esc while it can be edited: CodeEdit)
+            event.accept()  # (an editor's window: Esc never closes it, also from a button or read-only text)
+            return
+        super().keyPressEvent(event)
+
+    def reject(self) -> None:
+        self.close()  # (by way of closeEvent, which asks)
+
+    def closeEvent(self, event) -> None:
+        if not self._asked and not self.window.ask_unsaved("close it", [self.code]):
+            event.ignore()
+            return
+        self._timer.stop()
+        if self.window.file_editors.get(self.key) is self:
+            del self.window.file_editors[self.key]
+        event.accept()
 
 
 class LogDialog(QtWidgets.QDialog):

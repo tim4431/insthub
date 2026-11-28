@@ -604,11 +604,15 @@ it is doing, and which programs are watching it. Its tabs show:
 - **State**: what the device published as its state.
 - **Commands**: run one with arguments typed as on the command line
   (`VPP channel=2`, `[1, 2]`), and see what it returned. The units, limits and
-  choices of its parameters are shown under it. **Save as recipe...** keeps
-  the command, with its arguments, as a [recipe](#recipes).
+  choices of its parameters are shown under it. Tab completes its parameters
+  as `name=`, then their choices (or `true` and `false`). **Save as
+  recipe...** keeps the command, with its arguments, as a [recipe](#recipes).
 - **Recipes**: the [recipes](#recipes) that use the device, a tile each. A
-  click opens one: its code, a control for each of its parameters, **Run**,
-  **Stop**, and **Open file** to edit it. What it prints appears as it runs.
+  click opens one: a control for each of its parameters, **Run**, **Stop**,
+  and its code, in colour and numbered as in its file, which you can change
+  and save there (see [editing in the window](#editing-in-the-window)).
+  **Open file** opens all of its file in a window of its own. What it prints
+  appears as it runs.
 
 Writing a property or running a command that the device marks dangerous asks
 you first. A simulated device has a SIM mark on its tile and on its page, and
@@ -653,7 +657,12 @@ itself. **⋯ → Edit lab.toml...** changes its config
 file in a form: only what you change is written, the file's comments stay,
 and **Save and restart** makes the server use it. The **Add a device** tile
 after its devices opens the same form with a new device in it (for a server
-that runs from a `.toml` file).
+that runs from a `.toml` file). **⋯ → Open lab.toml as text** opens all of
+the file in a window of its own, to change anything in it, with insthub's
+keys, your drivers' arguments and their values offered as you type (see
+[editing in the window](#editing-in-the-window)); once it is saved, the
+window offers to restart the server. **⋯ → Open in your editor** opens it in
+your text editor instead.
 
 **Add** (on the Devices and Servers pages) sets things up without editing
 files by hand:
@@ -661,7 +670,12 @@ files by hand:
 - **New server...** builds the config of a new server. You choose its devices:
   a driver for each (one from the list, `module:Class`, or a `.py` file to pick
   a class from) and the arguments of its constructor. Those arguments are read
-  from the driver's source without running it, with their defaults shown. The
+  from the driver's source without running it, with their defaults shown.
+  Other keys of a device go in **more keys**, written as in the file (`port =
+  "/dev/ttyUSB0"`), in colour: Tab completes insthub's keys, the driver's
+  arguments whose field is empty, and their values, and what is wrong is
+  underlined. Beside the form, the file is shown as it will be, with line
+  numbers and the lines that saving changes tinted. The
   list offers the devices of your [extensions](#extensions), insthub's own
   simulated instruments among them: choosing one fills in its driver, its
   folder and the keys its manifest gives, and the extension's Python to run
@@ -677,12 +691,16 @@ files by hand:
 - **Simulated instruments** starts `insthub sim`.
 
 **Recipes** lists all your [recipes](#recipes) and your extensions', with
-the same **Run** and **Stop**; **Open folder** opens your recipes folder.
+the same **Run** and **Stop**; **New recipe file...** makes a file in your
+recipes folder and opens it in a window of its own, to write recipes in, and
+**Open folder** opens your recipes folder.
 
 **AI agents** lets an AI agent such as Claude Code use the instruments (see
 [agents](agents.md)); a connected agent is listed as "AI agent (Claude Code)"
 and counted in the sidebar. **Settings** chooses a light or dark look (or the
-desktop's), turns the previews off, and shows the files insthub uses and your
+desktop's), turns the previews off, and shows the files insthub uses (**Edit**
+beside `devices.toml` changes it in a window of its own, **Open** in your
+text editor) and your
 [extensions](#extensions): where each was found, and what is wrong with one
 that cannot be used. **Add folder...** and **Remove** change your list of them.
 
@@ -711,6 +729,155 @@ insthub gui --install          # applications menu and desktop; --no-desktop for
 The launcher runs the window with the Python that installed it. On GNOME,
 right-click its icon in the dock and pin it to keep it there.
 `insthub gui --uninstall` removes it again.
+
+### Editing in the window
+
+The window shows code and config files in colour, with their line numbers,
+and you can change them there. As you type, it offers what may come next, as
+VS Code does, and underlines what is wrong.
+
+| What | Where |
+|---|---|
+| a recipe's code: the lines of its function, numbered as in its file | open the recipe, on the **Recipes** page or the **Recipes** tab of a device's page |
+| all of a file, in a window of its own: a file of recipes, a server's config (its `.toml`, or its `.py`), `devices.toml` | **Open file** on an open recipe, **Open its file** in a recipe tile's **...** menu, or the file's name above its recipes; **New recipe file...** on the **Recipes** page; **⋯ → Open lab.toml as text** on a server's page; **Edit** beside `devices.toml` in **Settings** |
+| the keys of a device that have no field of their own (**more keys**), and the file as it will be, read-only | the New server and **Edit lab.toml...** form |
+| a command's arguments | the **Commands** tab of a device's page (completions only, no colours) |
+
+**Keys.** As in VS Code:
+
+| Key | Does |
+|---|---|
+| Tab | takes the completion selected; with none shown, puts in one step of the file's own indent (a tab, or its number of spaces), or indents each selected line by it |
+| Shift+Tab | dedents the line, or each selected line |
+| Ctrl+], Ctrl+[ | indents or dedents the line wherever the cursor is in it |
+| Enter | in Python, also takes the completion selected, unless it is the word typed already; otherwise starts a new line with the same indent, and one more after `:` or an open bracket |
+| `:` | in Python, after `else`, `elif`, `except` or `finally`, puts the line back at the indent of its `if`, `for`, `while` or `try` |
+| Up, Down | choose a completion |
+| Ctrl+Space | shows the completions at the cursor |
+| Esc | closes the completions, or the find bar; otherwise does nothing in the code |
+| Ctrl+F | finds in this text, ignoring case (not the device search); Enter goes to the next, Shift+Enter to the one before; F3 and Shift+F3 do the same once the bar is closed |
+| Ctrl+/ | comments or uncomments the line, or each selected line |
+| Alt+Up, Alt+Down | moves the line, or the selected lines, up or down; with Shift, copies them there |
+| Ctrl+Shift+K | deletes the line, or the selected lines |
+| Ctrl+Enter, Ctrl+Shift+Enter | starts a new line below this one, or above it |
+| Ctrl+L | selects the line; again, the next one too |
+| Ctrl+Tab, Ctrl+Shift+Tab | moves the focus out of the code, to the next field or the one before |
+| Ctrl+M | makes Tab move the focus instead of indenting, and back |
+| Ctrl+S | saves (in a recipe, also from its parameters) |
+| Home | goes to the first character of the line, then to its start |
+
+Brackets and quotes close themselves, and typing the closer steps over it;
+Backspace in the indent goes back one step. A completion such as `""`,
+`[]` or `"tcp://"` puts the cursor inside it.
+The popup shows a signature too long for its row in full under the list.
+The completions show by themselves as you type a name (in Python, from its
+second letter), after a `.`, and in the quotes of a device's name; Ctrl+Space
+shows them anywhere else. In TOML, Enter always starts a new line and only Tab
+takes a completion: a value typed (`points = 100`) is often the start of one
+offered (`1000`). In **more keys**, Tab with nothing to complete goes on to the
+next field, and Esc never cancels the form. In a command's arguments, Tab
+takes the completion, or shows them when there are several, and with nothing
+to complete goes on to **Run**; Enter runs the command. In code you can
+edit, Esc never leaves the page, as in VS Code; elsewhere on a page, Esc
+goes back, as anywhere in the window, and asks first about changes not
+saved. A file's own window closes with **Close** or Ctrl+W, never with Esc;
+its title marks it while it has changes not saved.
+
+**What it offers.** In Python:
+
+- the names of devices inside `insthub.device("...")`, with their class,
+  server and whether they are simulated;
+- after a name the code gives a device (`synth = insthub.device("synth")`,
+  then `synth.`), its commands and properties, with their signatures, units
+  and limits; what is marked dangerous is in red;
+- after `synth.bus.`, the bus's own calls, and in their quotes
+  (`synth.bus.call("...")`, `synth.subscribe("...")`) the names of its
+  commands, properties and streams;
+- in the brackets of a command, its parameters as `name=`, then their
+  choices;
+- insthub's own names after `insthub.`, and what a module the window has
+  loaded holds (`np.` after `import numpy as np`);
+- the recipe's parameters, Python's keywords and builtins, and the names in
+  the file.
+
+What a device has comes from what its server said of it the last time the
+window asked (about once a second): a device whose server does not answer
+offers only its name. Nothing is asked of an instrument while you type, and
+your code never runs.
+
+In a server's config: after `[`, `server`, `devices.` and the tables of the
+devices in the file; the keys of `[server]`; in a device's table, insthub's
+keys with what each takes (`lazy`: true or false), and the arguments of its
+driver's constructor with their defaults, read from the driver's source
+without running it; then values: `true` or `false`, an argument's default,
+the drivers your extensions offer after `driver = "`, and, while the device's
+server runs, the names of its commands and properties in `poll`, `dangerous`
+and `meta`. A key that is there already is not offered again, nor, in **more
+keys**, an argument whose field has a value. In `devices.toml`: its two
+tables, the names of devices on other computers the window knows, and an
+address to fill in.
+
+**What is underlined.** In Python, what makes the code not Python, as you
+type; while it is as saved, also what `insthub check` says of its recipes
+(warnings in amber). In TOML, what makes it not TOML; a key that `[server]`
+does not have ("did you mean"); a value of the wrong kind for one of
+insthub's keys (`lazy = "yes"`); a device name that cannot be one; a device
+with no driver. Hover over the mark for the message; a file's own window
+also lists the first problems under the text, and a click goes there. A
+driver's arguments are checked when its server starts, or by `insthub check
+FILE.toml`, since that imports the driver.
+
+**Saving.**
+
+- Ctrl+S, or **Save**, writes the file. A recipe's code is written in place
+  of the lines it was read from, and the rest of the file stays as it is; a
+  file's own window writes all of it. The file keeps its encoding, a BOM,
+  its line ends (CRLF stays CRLF; a recipe saved in place leaves every other
+  line's end as it was) and its permissions, and a link stays a link. While
+  the code has changes not saved, its caption says **edited**.
+- **Run** saves the recipe's code first, since a run reads its file. If it
+  cannot be saved, nothing runs, and the output says why. Code that is not
+  Python is neither saved nor run: the output says the line, and the cursor
+  goes there. **Save** writes it all the same, and says that none of the
+  file's recipes can be used until it is fixed; above the recipes, the file
+  then has an **Open it here** link, at the line.
+- **Changed on disk.** The window looks at the file about once a second.
+  While nothing is changed here, a change made elsewhere (in your editor, by
+  git) is shown at once. Your changes are never replaced: if the file changes
+  while you have some, a bar says so, with **Reload** (show the file as it is
+  now; your changes go) and **Keep mine** (saving then asks before it writes
+  over the file as it is now). The window never writes over a version of
+  the file it has not shown you without asking first. A recipe's code is
+  only its lines of the file: a change elsewhere in it (another recipe, a
+  line above) is no change to them, and they are simply followed. If the
+  recipe is gone from the file (renamed or deleted elsewhere), **Keep mine**
+  then **Save** offers to add your code at the end of the file.
+- **Read-only.** A file you may not write, or a recipes file in a folder
+  another user may change (insthub runs none of its recipes either), is only
+  shown, and says why; so is one that holds the character U+2029 (pasted from
+  a PDF), which the editor could only save as a line break.
+- **Before changes are left.** Closing a recipe, opening another, opening its
+  file with **Open file**, leaving the page, closing a file's window and
+  quitting the window ask first: **Save**, **Discard** or **Cancel**. If a
+  save fails, the window stays, and comes up from the tray to say why.
+  Closing the window to the tray keeps the changes and asks nothing.
+- **When nobody can be asked.** If insthub ends while you have changes not
+  saved and it cannot ask (you log out or shut down with the window in the
+  tray, or it is stopped), they are kept next to their file, as
+  `.lab.unsaved.py` (the file as it would have been saved, readable only by
+  you), and the next start offers to open them.
+- **After a save.** The recipes of a file are read again at once, so their
+  tiles and parameters show the change. For a server's config, the window
+  offers to restart a server that runs it, if it can (a service, or a server
+  it started), and otherwise says how; not if the file is not TOML, or has
+  something config refuses, since the server could not start again from it
+  (the status line says what). `devices.toml` is read again.
+
+**Open in your editor**, in a file's window, in a recipe tile's **...** menu
+and in a server's **⋯** menu, opens the file in your own text editor. It is
+not all of VS Code: there are no multiple cursors, no folding and no
+go-to-definition. The colours come from Pygments, which `insthub[gui]`
+installs; without it the text is in one colour, and the rest works.
 
 ## Extensions
 
@@ -801,7 +968,7 @@ explains why it is built this way.
 
 | To | Do |
 |---|---|
-| keep a snippet | a function in a `.py` file in `~/.config/insthub/recipes/`; for a command you just ran on a device's page, **Commands**, then **Save as recipe...** |
+| keep a snippet | a function in a `.py` file in `~/.config/insthub/recipes/` (the window's **Recipes** page makes one with **New recipe file...**, and opens it to write in); for a command you just ran on a device's page, **Commands**, then **Save as recipe...** |
 | see the recipes there are | the window's **Recipes** page, or `insthub recipes`; those that use a device: the **Recipes** tab of its page, or `insthub recipes redpitaya` |
 | run one | **Run** there; `insthub run square freq=2e3`; in a script, `recipes.run("square", freq=2e3)` |
 | check it against its devices, running nothing | `insthub run square --dry-run` |
@@ -818,7 +985,10 @@ so helper modules can live beside them. As for extensions, insthub runs
 nothing that another user may change: a file, the folder or its virtualenv
 that others may write to is left out, and the list says why. A recipe belongs to no device, since
 one often uses several: the window's **Recipes** page lists them all, and each
-device's page lists those that use it.
+device's page lists those that use it. Write them in any editor, or in the
+window, which offers your devices' commands as you type: **New recipe
+file...** on the **Recipes** page, or **Open file** on a recipe (see [editing
+in the window](#editing-in-the-window)).
 
 Two recipes for a Red Pitaya on the bus as `redpitaya` (Red Pitaya's own SCPI
 class, `redpitaya_scpi:scpi`, wrapped from a server file):
@@ -991,7 +1161,8 @@ folder). The **Recipes** tab of a device's page shows those that use the
 device. A tile says what the recipe does, which devices it uses and its
 parameters, and whether it is running now or how its last run from the window
 ended (done, failed or stopped). Its **...** menu runs it with its defaults,
-opens its file, or copies the `insthub run` command for it.
+opens its file (in a window of its own, or in your editor), or copies the
+`insthub run` command for it.
 
 Click a tile to open the recipe. Each parameter gets a control to suit it: a
 list of its choices (`Literal[...]`), a switch for `True` or `False`, a spin
@@ -1001,10 +1172,17 @@ for a `str` parameter, which takes the text as typed. Only the values you
 change are passed; the rest keep their defaults, and **Reset** puts them all
 back. A recipe that takes `**kwargs` also has a line for other values, typed
 as `NAME=VALUE`. **Run** it, and what it prints appears as it runs, then what
-it returned. **Stop** ends it, and **Open file** opens its file in your
-editor. A recipe whose check finds a problem does not run, and neither does
-one that is missing a value it needs; the field is outlined in red. One that
-uses something marked dangerous asks first.
+it returned. **Stop** ends it. A recipe whose check finds a problem does not
+run, and neither does one that is missing a value it needs; the field is
+outlined in red. One that uses something marked dangerous asks first.
+
+Its code is shown next to what it prints, in colour and numbered as in its
+file. Change it there, with your devices' commands offered as you type, and
+Ctrl+S or **Save** writes it into its file; **Run** saves it first. **Open
+file** opens all of its file in a window of its own, at the recipe. A file
+that is not yours to change is only shown. See [editing in the
+window](#editing-in-the-window) for the keys, and for what happens when the
+file changes on disk meanwhile.
 
 **From the command line.** `insthub run square freq=2e3 chan=2`. Values are
 read as JSON where possible (`2e3`, `true`, `[1, 2]`) and as text otherwise.
@@ -1104,7 +1282,8 @@ def comb_a():
 ```
 
 It replaces a function of that name there and leaves the rest of the file as
-it is. Open the file to give the function parameters or more lines.
+it is. To give the function parameters or more lines, open it on the
+**Recipes** tab and change its code there, or open its file.
 
 **Checking a file.** `insthub check FILE.py` reads a file of recipes without
 running it. It reports what makes a recipe unusable (the file is not valid

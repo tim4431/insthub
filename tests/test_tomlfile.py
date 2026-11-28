@@ -240,6 +240,24 @@ def test_write_makes_its_own_new_file_and_says_why_it_cannot(tmp_path):
         locked.chmod(0o755)
 
 
+def test_replace_bytes_writes_any_bytes_in_one_step_once_its_check_passes(tmp_path):
+    path = tmp_path / "lab.py"
+    path.write_bytes(b"x = 1\n")
+    path.chmod(0o640)
+    tomlfile.replace_bytes(path, b"\xef\xbb\xbfx = 2\r\n")
+    assert path.read_bytes() == b"\xef\xbb\xbfx = 2\r\n" and path.stat().st_mode & 0o777 == 0o640
+
+    def changed():
+        raise ValueError("changed meanwhile")
+    with pytest.raises(ValueError, match="changed meanwhile"):
+        tomlfile.replace_bytes(path, b"x = 3\n", changed)                   # (just before the move: nothing)
+    assert path.read_bytes() == b"\xef\xbb\xbfx = 2\r\n"
+    assert [p.name for p in tmp_path.iterdir()] == ["lab.py"]               # (no temporary file left)
+    new = tmp_path / "sub" / "new.py"
+    tomlfile.replace_bytes(new, b"y = 1\n", lambda: None)                   # (its folder made)
+    assert new.read_bytes() == b"y = 1\n" and new.stat().st_mode & 0o777 == 0o666 & ~tomlfile._umask()
+
+
 def test_no_stray_blank_lines_where_keys_were():
     assert tomlfile.edit("[a]\r\nx = 1\r\n\r\ny = 2", {("a",): {"y": None}}) == "[a]\r\nx = 1"
     assert tomlfile.edit("[a]\nx = 1\n\ny = 2\n", {("a",): {"y": None}}) == "[a]\nx = 1\n"

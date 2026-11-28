@@ -548,11 +548,11 @@ def qt_hint(what: str) -> str:
             '"insthub[gui,mcp] @ git+https://github.com/tim4431/insthub"'
         fix = f"uv tool install --force {spec}"
     elif kind == "pipx":
-        fix = "pipx inject insthub pyqtgraph PyQt6"
+        fix = "pipx inject insthub pyqtgraph PyQt6 pygments"  # (pygments: the colours of code)
     elif importlib.util.find_spec("pip") is None and shutil.which("uv"):  # a virtualenv made by uv has no pip
-        fix = f"uv pip install --python {sys.executable} pyqtgraph PyQt6"
+        fix = f"uv pip install --python {sys.executable} pyqtgraph PyQt6 pygments"
     else:
-        fix = f"{sys.executable} -m pip install pyqtgraph PyQt6"
+        fix = f"{sys.executable} -m pip install pyqtgraph PyQt6 pygments"
     return f"{what} needs Qt, which the Python of this insthub ({sys.executable}) does not have. Add it with:\n" \
            f"    {fix}"
 

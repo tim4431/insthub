@@ -14,6 +14,9 @@ from insthub import registry, sim
 # (a test module run alone, without a display, would abort the run).
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+# What the tests of the window share (tests/qt_helpers.py): its asserts say what they found, as a test's do.
+pytest.register_assert_rewrite("qt_helpers")
+
 
 @pytest.fixture(autouse=True)
 def _isolated_bus(tmp_path_factory, monkeypatch):
@@ -99,3 +102,61 @@ def spawned():
     child = Spawned()
     yield child
     child.stop()
+
+
+# ---------------------------------------------------------------- the window's tests (they import Qt)
+# A test module without Qt never asks for these, so each imports what it needs only when it runs.
+@pytest.fixture
+def qt_app():
+    """The Qt application, in the light theme (and again after the test), with Qt's notes on what the
+    offscreen platform lacks ("does not support raise()") kept out of the output."""
+    from insthub import qt
+    from insthub import widgets as ui
+
+    application = qt.application()
+
+    def note(mode, context, message):
+        if "This plugin does not support" not in message:
+            sys.stderr.write(message + "\n")
+
+    before = qt.QtCore.qInstallMessageHandler(note)
+    ui.use(ui.LIGHT)
+    yield application
+    qt.QtCore.qInstallMessageHandler(before)
+    ui.use(ui.LIGHT)
+
+
+@pytest.fixture
+def qt_settings(tmp_path):
+    """Qt settings (theme, tray choices) in a temporary folder, not the user's."""
+    from insthub import qt
+
+    settings, paths = qt.QtCore.QSettings, qt.QtCore.QStandardPaths
+    settings.setPath(settings.Format.NativeFormat, settings.Scope.UserScope, str(tmp_path / "settings"))
+    yield
+    settings.setPath(settings.Format.NativeFormat, settings.Scope.UserScope,
+                     str(paths.writableLocation(paths.StandardLocation.ConfigLocation)))
+
+
+@pytest.fixture
+def no_real_services(monkeypatch):
+    """Not the services installed on this computer: a test that needs some gives its own."""
+    from insthub import service
+
+    monkeypatch.setattr(service, "units", list)
+
+
+@pytest.fixture
+def window(qt_settings, no_real_services):
+    """The window (manager.Manager), closed after the test."""
+    from qt_helpers import spin
+
+    from insthub import editor, manager, qt
+
+    qt.application()
+    w = manager.Manager(refresh_ms=150)
+    yield w
+    for box in [*w.unsaved(), *w.findChildren(editor.CodeEdit)]:  # (left by a test that failed midway, in a
+        box.revert()                                               # form too: no question to wait for)
+    w.close()
+    spin(0.1)

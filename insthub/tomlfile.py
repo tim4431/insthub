@@ -18,7 +18,8 @@ then read back, and if it does not say exactly what was asked (the same values,
 of the same types; the table written inline or with dotted keys, say),
 ValueError is raised instead of guessing.  read() and write() read and write
 such files as UTF-8, write() in one step, keeping a symbolic link and the
-file's permissions and group, and refusing a file that is read-only.
+file's permissions and group, and refusing a file that is read-only.  That
+step is replace_bytes(), which recipes.py writes its files with too.
 
 `value()` and `key()` write a single value or key; config.dump uses them.
 Only the standard library is used: registry.py edits devices.toml with this.
@@ -521,17 +522,29 @@ def read(path: str | Path) -> str:
 
 
 def write(path: str | Path, text: str) -> None:
-    """Replace a file in one step (a reader never sees half of it), as UTF-8.  A symbolic
-    link stays one (its target is written), and the file keeps its permissions and group.
-    A file that is read-only for this user is not replaced (PermissionError), nor one in a
-    folder this user cannot write (the new text is written next to it, then moved over it).
+    """Replace a file in one step (replace_bytes: a reader never sees half of it), as UTF-8.  A
+    symbolic link stays one (its target is written), and the file keeps its permissions and
+    group.  A file that is read-only for this user is not replaced (PermissionError), nor one in
+    a folder this user cannot write (the new text is written next to it, then moved over it).
     A second name of the file (a hard link) keeps the old text."""
     path = Path(path).expanduser()
     real = _target(path)
     data = text.encode("utf-8")  # (before anything is written)
-    old = real.stat() if real.exists() else None
-    if old is not None and not os.access(real, os.W_OK):
+    if real.exists() and not os.access(real, os.W_OK):
         raise PermissionError(errno.EACCES, "the file is read-only", str(real))
+    replace_bytes(real, data)
+
+
+def replace_bytes(real: Path, data: bytes, check=None) -> None:
+    """Replace the file `real` (a physical path, as _target() gives it) by `data` in one step:
+    through a new file next to it, private until it is written, then synced to disk and moved
+    over it, so that a reader never sees half of it and a crash leaves the old file or the new
+    one.  It keeps the old file's permissions and group (a new file gets the mode open() would
+    give it, and its folders are made).  A folder this user cannot write, or a read-only file
+    system, is a PermissionError that says so.  `check()`, if given, is called just before the
+    move: it raises to write nothing.  It does not refuse a file that is read-only for this
+    user: write() and the callers that should refuse one do so first."""
+    old = real.stat() if real.exists() else None
     real.parent.mkdir(parents=True, exist_ok=True)
     try:  # a new file of its own (never one somebody put there under the name, nor a link), private at first
         fd, name = tempfile.mkstemp(dir=real.parent, prefix=f".{real.name}.", suffix=".tmp")
@@ -555,6 +568,10 @@ def write(path: str | Path, text: str) -> None:
                     os.fchown(f.fileno(), old.st_uid if os.geteuid() == 0 else -1, old.st_gid)
                 except OSError:
                     pass
+            f.flush()
+            os.fsync(f.fileno())  # (on disk before it replaces the old)
+        if check is not None:
+            check()
         os.replace(tmp, real)
     except BaseException:
         tmp.unlink(missing_ok=True)

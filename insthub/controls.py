@@ -6,7 +6,8 @@ them, and a panel can embed them (docs/guide.md#writing-a-panel).
     Controls    both, in two tabs: what a panel embeds
     Settings    its properties, read when they are shown (and on Reload); a settable one is changed
                 from a list, a spin box with its unit, a switch or a text field
-    Commands    its commands, and a line to run one: VPP channel=2 gains=[1, 2]
+    Commands    its commands, and a line to run one: VPP channel=2 gains=[1, 2] (Tab completes
+                the command's parameters, then their choices: editor.CodeLine)
 
     box.addWidget(Controls(device, exclude=["live", "set_timebase"]))  # all the panel does not do itself
 
@@ -27,9 +28,10 @@ from __future__ import annotations
 import json
 import time
 
-from . import cli
+from . import cli, complete
 from . import widgets as ui
 from .client import meta_text
+from .editor import CodeLine
 from .qt import QtCore, QtGui, QtWidgets, Signal, deliver, start
 
 Qt = QtCore.Qt
@@ -62,9 +64,11 @@ class _Part(QtWidgets.QWidget):
         self.described: dict | None = None  #: describe() of the device shown
         self.paused = False  #: whether it was paused when it was described
         self.shown: list[str] = []  #: the names shown, in their order
+        self.theme: ui.Theme | None = None  #: its own colours, in a panel (the window's: None)
         if device is not None:  # (in the window, its stylesheet does it)
             size = self.font().pointSizeF()
-            self.setStyleSheet(ui.role_stylesheet(ui.theme("system"), size if size > 0 else 10.0))
+            self.theme = ui.theme("system")
+            self.setStyleSheet(ui.role_stylesheet(self.theme, size if size > 0 else 10.0))
 
     def _which(self, described: dict | None, where) -> object:
         """Which device is shown: `where`, when the host says (the window: its server and the
@@ -220,9 +224,7 @@ class _PropRow(QtWidgets.QWidget):
 
     def say(self, text: str, error: bool = False) -> None:
         self.message.setText(ui.esc(text))
-        self.message.setProperty("role", "error" if error else "small")
-        self.message.style().unpolish(self.message)
-        self.message.style().polish(self.message)
+        ui.restyle(self.message, role="error" if error else "small")
         self.message.setVisible(bool(text))
 
 
@@ -360,17 +362,19 @@ class Commands(_Part):
         super().__init__(device, include, exclude, parent)
         self._for: object = None  # which device's commands are shown: results for another are dropped
         self._picked: str | None = None  # the command chosen, chosen again when it is back in the table
+        self._completing: tuple | None = None  # the command whose arguments the line completes
         self.table = ui.table("Command", "Arguments", "Description")
         self.table.itemSelectionChanged.connect(self._chosen)
         self.table.itemDoubleClicked.connect(lambda *_: self.args.setFocus())
         self.chosen = ui.label("Choose a command above, then Run.", "muted", select=True)
-        self.args = QtWidgets.QLineEdit()
+        self.args = CodeLine()  # (a QLineEdit: Tab completes the command's parameters, then their values)
         self.args.setPlaceholderText("arguments, as on the command line: VPP channel=2 gains=[1, 2]")
         self.args.returnPressed.connect(self.run)
         self.run_button = ui.button("Run", "start", kind="primary", tip="Run the command on the instrument",
                                     slot=self.run)
         self.result = QtWidgets.QPlainTextEdit()
         self.result.setProperty("role", "code")
+        ui.fixed_pitch(self.result)
         self.result.setReadOnly(True)
         self.result.setPlaceholderText("The result appears here.")
         self.result.setMaximumHeight(150)
@@ -424,6 +428,7 @@ class Commands(_Part):
         name, d = self.current(), self.described
         if name is not None:
             self._picked = name
+        self._complete(name, d)
         if self.paused:
             self.chosen.setText("It is paused: no command runs until it is resumed.")
             self.run_button.setEnabled(False)
@@ -440,6 +445,19 @@ class Commands(_Part):
                             + (f" &nbsp;{ui.muted(ui.esc(c['doc'].splitlines()[0]))}" if c["doc"] else "")
                             + (f"<br>{ui.muted(' · '.join(hints))}" if hints else ""))
         self.run_button.setEnabled(True)
+
+    def _complete(self, name: str | None, d: dict | None) -> None:
+        """What the arguments line completes: the parameters of the command chosen, and their values.
+        Made anew only when the command, or what it says of its parameters, changes: the load() after
+        each of the window's scans would otherwise close the completions shown."""
+        if d is None and name is not None:
+            return  # (the command chosen, of a device not described just now: as it was)
+        c = d["commands"].get(name) if name is not None else None
+        key = None if c is None else (name, c.get("signature"), json.dumps(c.get("params"), sort_keys=True,
+                                                                          default=str))
+        if key != self._completing:
+            self._completing = key
+            self.args.set_source(None if c is None else complete.command_source(c))
 
     def run(self) -> None:
         name = self.current()

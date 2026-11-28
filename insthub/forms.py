@@ -4,7 +4,11 @@ typed into a file by hand.  Each shows the file it writes or the command it runs
     ServerDialog      a server's config.  New: its name, who may reach it, and its devices;
                       for each a driver (one an extension offers, "module:Class", or a .py
                       file to pick a class from) and the arguments of its constructor, which
-                      are read from the driver's source without running it.  An extension's
+                      are read from the driver's source without running it.  Keys that have no
+                      field are typed as TOML, in colour (editor.CodeEdit): Tab completes
+                      insthub's keys, the driver's arguments and their values (complete.py), and
+                      what is wrong is underlined.  The file is shown as it will be, in colour,
+                      with what saving changes highlighted.  An extension's
                       device brings its keys, and its Python to run the server (one Python
                       per server: it says which devices another would suit).  Writes
                       NAME.toml (config.dump), then starts
@@ -31,9 +35,10 @@ import sys
 import tomllib
 from pathlib import Path
 
-from . import cli, config, extensions, registry, service, tomlfile
+from . import cli, complete, config, extensions, registry, service, tomlfile
 from . import widgets as ui
 from .client import connect
+from .editor import CodeEdit
 from .inventory import server_python
 from .qt import QtCore, QtGui, QtWidgets
 
@@ -67,6 +72,26 @@ class _Offers(QtGui.QStandardItemModel):
         twice, as a real instrument and as a simulated one: then only a choice in the list tells)."""
         offers = [offer for row in range(self.rowCount()) if (offer := self.item(row).data(_OFFER)[1]).driver == driver]
         return offers[0] if len(offers) == 1 else None
+
+    def drivers(self) -> tuple[tuple[str, str], ...]:
+        """("module:Class", a few words) of each driver listed, once: what more keys offers for a driver."""
+        found: dict[str, str] = {}
+        for row in range(self.rowCount()):
+            offer = self.item(row).data(_OFFER)[1]
+            found.setdefault(offer.driver, offer.doc or offer.name)
+        return tuple(found.items())
+
+
+def offered_drivers(found=()) -> tuple[tuple[str, str], ...]:
+    """("module:Class", a few words) of each device that insthub's own extension and the usable ones
+    of `found` (extensions.discover()) offer, as ServerDialog's driver list has them: what a
+    server file's driver = "..." completes from."""
+    offers = _Offers()
+    offers.add(extensions.load(extensions.OWN, "insthub"))
+    for ext in found:
+        if ext.usable:
+            offers.add(ext)
+    return offers.drivers()
 
 
 def servers_folder() -> Path:
@@ -407,6 +432,8 @@ class ServerDialog(QtWidgets.QDialog):
         self.server = server  #: inventory.Server of a running (or installed) server, when editing its file
         self._server_python = server_python(server) if server is not None else None
         self._arg_edits: dict[str, QtWidgets.QLineEdit] = {}
+        self._known_args: list | None = None  #: constructor_args of the driver shown
+        self._extra_for: tuple | None = None  #: what the completions of more keys were made for
         self._loading = False
         if self.existing is not None:
             self._original = tomlfile.read(self.existing)
@@ -487,10 +514,10 @@ class ServerDialog(QtWidgets.QDialog):
                                  "e.g. for one that is often unplugged or shared with other software")
         self.args_form = _form()
         self.args_note = ui.label("", "small", wrap=True)
-        self.extra = QtWidgets.QPlainTextEdit()
-        self.extra.setProperty("role", "code")
+        # (Tab takes a completion, else goes on to the next field; as tall as its lines, from 3 to 8)
+        self.extra = CodeEdit("toml", tab_moves_focus=True, gutter=False, fit_lines=(3, 8),
+                              checker=lambda text: complete.toml_problems(text, "keys"))
         self.extra.setPlaceholderText("more keys, one per line, as in the file:  port = \"/dev/ttyUSB0\"")
-        self.extra.setFixedHeight(70)
         editor = _form()
         editor.addRow(ui.label("Name", "label"), self.dev_name)
         editor.addRow(ui.label("Description", "label"), self.dev_description)
@@ -552,10 +579,7 @@ class ServerDialog(QtWidgets.QDialog):
             content.addWidget(widget)
         content.addStretch(1)
         self.file_label = ui.label("", "label")
-        self.preview = QtWidgets.QPlainTextEdit()
-        self.preview.setProperty("role", "code")
-        self.preview.setReadOnly(True)
-        self.preview.setLineWrapMode(QtWidgets.QPlainTextEdit.LineWrapMode.NoWrap)
+        self.preview = CodeEdit("toml", read_only=True)
         self.removed = ui.label("", "small", wrap=True, select=True)  # the lines saving removes
         self.removed.setTextFormat(Qt.TextFormat.RichText)
         self.problem = ui.label("", "error", wrap=True)
@@ -702,6 +726,7 @@ class ServerDialog(QtWidgets.QDialog):
         for key, edit in self._arg_edits.items():
             d.args[key] = edit.text()
         self._mark_given()
+        self._complete_extra(d)  # (a field filled or emptied: its argument is offered below, or no longer)
         item = self.list.currentItem()
         if item is not None:
             item.setText(d.name or "(no name)")
@@ -737,6 +762,8 @@ class ServerDialog(QtWidgets.QDialog):
                 self.offers.add(ext)
         self.driver.setEditText(text)
         self.driver.blockSignals(blocked)
+        if self.current() is not None:
+            self._complete_extra(self.current())  # (their drivers too, for a driver = "..." typed there)
 
     def _offer_chosen(self, row: int) -> None:
         """A device an extension offers was chosen from the list: its driver, its folder and the
@@ -788,7 +815,7 @@ class ServerDialog(QtWidgets.QDialog):
         while self.args_form.rowCount():
             self.args_form.removeRow(0)
         self._arg_edits = {}
-        known = constructor_args(d.driver, d.folder, self._base())
+        known = self._known_args = constructor_args(d.driver, d.folder, self._base())
         exact = d.driver.partition(":")[0].split(".")[0] == "insthub"  # imported: [] means it takes none
         if known or (known == [] and exact):  # its own arguments, each in a field (another driver's, typed
             # before, are kept but not written)
@@ -813,6 +840,27 @@ class ServerDialog(QtWidgets.QDialog):
             self._arg_edits[name] = edit
             self.args_form.addRow(ui.label(name, "label"), edit)
         self._mark_given()
+        self._complete_extra(d)
+
+    def _complete_extra(self, d: DeviceSpec) -> None:
+        """What more keys offers as one types, for the device and driver shown: insthub's keys of a
+        device but those with a field of their own above (driver, path, lazy, description), the
+        driver's arguments but those whose field holds a value (given there: written twice, the file
+        would keep one of them for nothing), and their values; the names of the device's commands and
+        properties too, as its running server described it.  Made anew only when that changes, so
+        that the completions shown stay open while one types."""
+        given = [name for name, edit in self._arg_edits.items() if edit.text().strip()]
+        skip = (*_SHOWN, *given, *(f"kwargs.{tomlfile.key(name)}" for name in given))
+        table = d.was or d.name or "device"  # (only names its describe(): a rename changes nothing)
+        wanted = (table, d.driver, tuple(self._known_args or ()), self.offers.drivers(), skip)
+        if wanted == self._extra_for:
+            return
+        self._extra_for = wanted
+        probe = getattr(self.server, "probe", None) if d.was is not None else None
+        described = ((probe or {}).get("devices") or {}).get(d.was) or {}
+        self.extra.set_source(complete.toml_source(complete.TomlContext(
+            table=f"devices.{table}", driver=d.driver, args=wanted[2], drivers=wanted[3],
+            devices={table: described} if described else {}, skip=skip)))
 
     def _check_python(self, d: DeviceSpec | None) -> None:
         """Say so when a device's code needs a Python (_needed_python) other than the one its server
@@ -990,21 +1038,15 @@ class ServerDialog(QtWidgets.QDialog):
         """Highlight in the preview the lines saving writes, and list the ones it removes."""
         self.removed.clear()
         if self.existing is None:
-            self.preview.setExtraSelections([])
+            self.preview.set_marks("diff", [])
             return
         # (lines as Qt's blocks are: only a line feed ends one, not U+2028 and the like)
         old, new = (t.replace("\r\n", "\n").removesuffix("\n").split("\n") for t in (self._original, text))
-        marks = []
-        for op, a0, a1, b0, b1 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        lines = []
+        for op, _, _, b0, b1 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
             if op in ("replace", "insert"):
-                for line in range(b0, b1):
-                    block = self.preview.document().findBlockByNumber(line)
-                    sel = QtWidgets.QTextEdit.ExtraSelection()
-                    sel.format.setBackground(ui.color(ui.current().accent, 0.18))
-                    sel.format.setProperty(QtGui.QTextFormat.Property.FullWidthSelection, True)
-                    sel.cursor = QtGui.QTextCursor(block)
-                    marks.append(sel)
-        self.preview.setExtraSelections(marks)
+                lines += range(b0, b1)
+        self.preview.set_marks("diff", lines)  # (in the accent colour of the theme, also after it changes)
         gone = self._gone(text)
         if gone:
             shown = "<br>".join(gone[:6])

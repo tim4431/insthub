@@ -6,18 +6,11 @@ import pytest
 
 pytest.importorskip("insthub.qt", exc_type=ImportError)  # needs a Qt binding
 
+from qt_helpers import spin
+
 import insthub
 from insthub import controls, qt, sim
 from insthub import widgets as ui
-
-
-def spin(seconds, until=lambda: False):
-    app = qt.application()
-    end = time.monotonic() + seconds
-    while time.monotonic() < end and not until():
-        app.processEvents()
-        time.sleep(0.01)
-    return until()
 
 
 class Rig(insthub.Device):
