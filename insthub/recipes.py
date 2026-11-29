@@ -29,7 +29,6 @@ that hangs or crashes never takes them along, and Stop ends it.
     folder()                       your recipes: ~/.config/insthub/recipes/*.py ($INSTHUB_RECIPES)
     read_file(path)                the recipes of one file, read without running it
     available()                    every recipe this computer knows of: yours, then extensions'
-    for_device(name)               the recipes that use a device
     find(name)                     one by name: "square", "redpitaya.square", "path/to/file.py:square"
     check(recipe)                  ask its devices: what stops it, what is dangerous, what is simulated
     load(recipe), run(name, **kw)  its function, as the file is now / call it here
@@ -411,15 +410,10 @@ def _lines(source: str) -> list[str]:
     return re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+\Z", source)
 
 
-def _segment(lines: list[str], node) -> str | None:
+def _segment(lines: list[str], node) -> str:
     """ast.get_source_segment(source, node), from the source's _lines(), which it would split again
     for each node: the text of a node as the file writes it (its columns count UTF-8 bytes)."""
-    try:
-        if node.end_lineno is None or node.end_col_offset is None:
-            return None
-        first, end, col, end_col = node.lineno - 1, node.end_lineno - 1, node.col_offset, node.end_col_offset
-    except AttributeError:
-        return None
+    first, end, col, end_col = node.lineno - 1, node.end_lineno - 1, node.col_offset, node.end_col_offset
     if first == end:
         return lines[first].encode()[col:end_col].decode()
     return "".join([lines[first].encode()[col:].decode(), *lines[first + 1:end],
@@ -515,14 +509,11 @@ def _decorator(node) -> tuple[dict, str | None]:
 
 
 def _param(arg, default, said: dict | None, lines: list[str]) -> tuple[Param, str | None]:
-    def written(node) -> str:  # as the file writes it: 1e3, not 1000.0
-        return _segment(lines, node) or ast.unparse(node)
-
-    annotation = written(arg.annotation) if arg.annotation is not None else ""
+    annotation = _segment(lines, arg.annotation) if arg.annotation is not None else ""
     if default is None:
         value, text = _MISSING, ""
     else:
-        text = written(default)
+        text = _segment(lines, default)  # as the file writes it: 1e3, not 1000.0
         try:
             value = ast.literal_eval(default)
         except _LITERAL_ERRORS:
@@ -868,13 +859,6 @@ def available(discovered: list | None = None) -> tuple[list[Recipe], list[str]]:
             problems.append(f"extension {ext.id or ext.folder} cannot be used ({ext.error}): its recipes are not "
                             "listed")
     return found, problems
-
-
-def for_device(name: str, discovered: list | None = None) -> tuple[list[Recipe], list[str]]:
-    """The recipes that use the device `name` (as read from their files), and what keeps recipes from
-    being listed."""
-    found, problems = available(discovered)
-    return [r for r in found if name in r.devices], problems
 
 
 def find(name: str, discovered: list | None = None, *, any_file: bool = True) -> Recipe:

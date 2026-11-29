@@ -1607,7 +1607,7 @@ class _Recipes(QtWidgets.QWidget):
                 for r in self._recipes if _key(r) in tiles}
 
     def load(self, found: tuple | None, fresh: bool = False) -> int:
-        """Show (recipes, the files that cannot be read) as recipes.available() or for_device() found
+        """Show (recipes, the files that cannot be read) as recipes.available() or device_recipes() found
         them (None: not known yet).  `fresh`: for another device than before, so the recipe open (and
         what it printed) goes, unless one runs or its code has edits not saved (the window asks
         before it opens another device: Manager.ask_unsaved).  Returns how many recipes there are."""

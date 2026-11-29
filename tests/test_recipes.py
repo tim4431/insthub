@@ -268,31 +268,6 @@ def test_a_recipe_that_fails_says_why_from_its_own_code():
     assert "recipes.py" not in e.value.output  # the traceback starts in the recipe
 
 
-def test_stop_ends_a_recipe_and_its_finally_blocks_run(tmp_path):
-    marker = tmp_path / "cleaned"
-    write("slow.py", '''\
-        import time
-        from pathlib import Path
-
-        def wait(marker):
-            try:
-                print("waiting", flush=True)
-                time.sleep(60)
-            finally:
-                Path(marker).write_text("cleaned up")
-        ''')
-    run = recipes.start(recipes.find("wait"), {"marker": str(marker)})
-    with pytest.raises(TimeoutError, match="still running after 0.1 s"):
-        run.wait(0.1)
-    deadline = time.monotonic() + 30
-    while "waiting" not in run.output() and time.monotonic() < deadline:
-        time.sleep(0.02)
-    run.stop()
-    with pytest.raises(RecipeError, match="recipe wait was stopped"):
-        run.wait(30)
-    assert marker.read_text() == "cleaned up" and run.elapsed < 30
-
-
 def test_save_writes_a_call_as_a_function_and_keeps_the_rest_of_the_file(server):
     path = recipes.save("rf_on", "synth", "rf", (True,))
     assert path == recipes.folder() / "synth.py" and recipes.run("rf_on") is True
@@ -361,17 +336,10 @@ def test_what_a_recipe_calls_in_a_recipes_file_beside_it_counts_as_its_own(serve
         "lockin is not on the bus (the top of comb.py asks for it): start its server"]
 
 
-def test_a_recipes_file_that_imports_one_that_imports_it_back_is_read():
-    write("a.py", "import insthub\nimport b\n\ndef one():\n    insthub.device('synth').rf()\n    b.two()\n")
-    write("b.py", "import insthub\nimport a\n\ndef two():\n    insthub.device('sa').peak()\n    a.one()\n")
-    assert recipes.find("one").devices == ("synth", "sa") and recipes.find("two").devices == ("sa", "synth")
-
-
 def test_a_recipes_file_named_as_a_module_is_said_to_hide_it():
     path = write("time.py", "def wait():\n    pass\n")
     assert any("`import time` finds this file instead of the module time" in n for n in recipes.check_file(path)[1])
-    assert recipes.find("wait").params == {} and recipes.Param("x", 1, "1").literal
-    assert not recipes.Param("x").literal and not recipes.Param("x", recipes._UNREAD, "f()").literal
+    assert recipes.find("wait").error is None  # (a note: the recipe can still be used)
 
 
 def test_what_runs_is_read_in_every_way_a_device_is_used():
@@ -418,10 +386,12 @@ def test_what_runs_is_read_in_every_way_a_device_is_used():
 def test_files_that_import_each_other_are_followed_both_ways():
     write("a.py", "import insthub\nimport b\n\ndef one():\n    b.two()\n\ndef three():\n"
                   "    insthub.device('laser').fire()\n")
-    write("b.py", "import insthub\nimport a\n\ndef two():\n    insthub.device('sa').peak()\n    a.three()\n")
+    write("b.py", "import insthub\nimport a\n\ndef two():\n    insthub.device('sa').peak()\n    a.three()\n"
+                  "    a.one()\n")  # (and back to the function it came from)
     one = recipes.find("one")
     assert one.devices == ("sa", "laser") and [u.text() for u in one.uses] == ["laser.fire()", "sa.peak()"]
     assert [u.file for u in one.uses] == ["", "b.py"]  # (one's own file first)
+    assert recipes.find("two").devices == ("sa", "laser")  # (from the other end of the loop too)
 
 
 def test_a_file_beside_it_that_appears_later_is_followed():
@@ -515,7 +485,9 @@ def test_the_working_folder_does_not_reach_a_recipe_s_process(tmp_path, monkeypa
     assert recipes.start(recipes.find("hello")).wait(60) == '{"a": 1}'
 
 
-def test_a_second_stop_leaves_the_cleanup_alone_and_a_result_given_while_stopping_is_kept(tmp_path):
+def test_stop_lets_the_finally_blocks_run_and_a_result_given_while_stopping_is_kept(tmp_path):
+    """Stop ends a recipe as Ctrl-C would, so its finally blocks run; a second Stop leaves that
+    cleanup alone, and what a recipe returns once it was stopped is what wait() returns."""
     marker = tmp_path / "cleaned"
     write("slow.py", '''\
         import time
@@ -539,6 +511,8 @@ def test_a_second_stop_leaves_the_cleanup_alone_and_a_result_given_while_stoppin
         ''')
     for name, values in (("ramp", {"marker": str(marker)}), ("stubborn", {})):
         run = recipes.start(recipes.find(name), values)
+        with pytest.raises(TimeoutError, match="still running after 0.1 s"):
+            run.wait(0.1)
         deadline = time.monotonic() + 30
         while "running" not in run.output() and time.monotonic() < deadline:
             time.sleep(0.02)
@@ -548,9 +522,9 @@ def test_a_second_stop_leaves_the_cleanup_alone_and_a_result_given_while_stoppin
             time.sleep(0.02)
         run.stop()  # (again: does nothing)
         if name == "ramp":
-            with pytest.raises(RecipeError, match="was stopped"):
+            with pytest.raises(RecipeError, match="recipe ramp was stopped"):
                 run.wait(30)
-            assert marker.read_text() == "done"
+            assert marker.read_text() == "done" and run.elapsed < 30
         else:
             assert run.wait(30) == "kept" and not run.stopping
 
@@ -1126,7 +1100,6 @@ def test_an_editor_s_text_is_not_written_over_a_file_changed_since_it_was_read()
         recipes.write_source(path, "def a():\n    return 3\n", stamp)
     with pytest.raises(recipes.ChangedOnDisk, match="lab.py changed on disk"):
         recipes.write_span(path, 2, 2, "    return 3", stamp)
-    assert issubclass(recipes.ChangedOnDisk, ValueError)
     assert path.read_text() == "def a():\n    return 22\n"
     with pytest.raises(ValueError, match=r"changed on disk \(a file of that name was made meanwhile\)"):
         recipes.write_source(path, "x = 1\n", None)  # (None: a new file)

@@ -585,7 +585,7 @@ def _danger(described: dict, command: str, args: list) -> str | None:
 
 
 def _recipes(device: str) -> dict:
-    """The recipes that use a device (as recipes.for_device), for agents, by the name run_recipe runs
+    """The recipes that use a device (those whose `devices` name it), for agents, by the name run_recipe runs
     each by (_run_name): their titles, parameters, files and devices.  Finding them never makes
     describe fail: none are listed then."""
     try:

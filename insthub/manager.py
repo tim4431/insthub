@@ -1170,7 +1170,7 @@ class Manager(QtWidgets.QMainWindow):
         return self._recipes
 
     def device_recipes(self, device: str) -> tuple | None:
-        """The recipes that use a device, as recipes.for_device() says, from known_recipes()."""
+        """The recipes that use a device (those whose `devices` name it), from known_recipes()."""
         known = self.known_recipes()
         return None if known is None else ([r for r in known[0] if device in r.devices], known[1])
 
