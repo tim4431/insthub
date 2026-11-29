@@ -229,7 +229,7 @@ def _offer(start: int, prefix: str, items, explicit: bool):
 
 
 def _first_line(text) -> str:
-    return (text or "").strip().split("\n")[0].strip() if isinstance(text, str) else ""
+    return text.strip().split("\n")[0].strip() if isinstance(text, str) else ""
 
 
 # ---------------------------------------------------------------- signatures

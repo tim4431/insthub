@@ -9,8 +9,8 @@ with a popup of completions that insthub's own engine (complete.py) fills.
     retheme_all()  recolour the code boxes of a window after the theme changed (ui.use)
 
 A "source" says what to complete: source(text, pos, explicit) -> (start, items) or None, where each
-item (complete.Item: text, kind, detail, doc, insert, danger, again, back) would replace text[start:pos],
-best first.  `explicit` is True for Ctrl+Space (and for Tab in a CodeLine); without it, the source
+item (complete.Item: text, kind, detail, doc, insert, danger, again, back, matched) would replace
+text[start:pos], best first.  `explicit` is True for Ctrl+Space (and for Tab in a CodeLine); without it, the source
 alone decides whether there is anything to show.  A "checker" finds problems: checker(text) ->
 [complete.Problem] (line from 1, col and end_col from 0, message, severity "error" or "warning").
 Both are plain functions: nothing here knows an instrument.
@@ -73,6 +73,7 @@ _NAME_END = re.compile(r"[A-Za-z_][A-Za-z0-9_]*$")
 _MOST = 200  #: completions shown at most
 _CHECK_MS = 300  #: the checker runs this long after the last change
 _FIND_MS = 100  #: an open find bar finds the matches again this long after the last change
+_LOOK = 2000  #: lines looked through at most, for a matching bracket or the statement a clause goes on
 
 
 def _logged(method):
@@ -167,24 +168,15 @@ def _lex_line(lexer, text: str, stack: tuple) -> tuple[list, tuple]:
                     statetokens = tokendefs[statestack[-1]]
                 break
         else:
+            from pygments.token import Error, Whitespace
             if text[pos] == "\n":
                 statestack = ["root"]
                 statetokens = tokendefs["root"]
-                out.append((pos, _whitespace(), "\n"))
+                out.append((pos, Whitespace, "\n"))
             else:
-                out.append((pos, _error(), text[pos]))
+                out.append((pos, Error, text[pos]))
             pos += 1
     return out, tuple(statestack)
-
-
-def _whitespace():
-    from pygments.token import Whitespace
-    return Whitespace
-
-
-def _error():
-    from pygments.token import Error
-    return Error
 
 
 _LEXERS: dict = {}  # language -> its Pygments lexer, or None (no Pygments, or it failed)
@@ -241,6 +233,14 @@ def _role_table(language: str) -> dict:
     else:  # TOML: a table's header, a key
         table.update({T.Keyword: "table", T.Name: "key"})
     return table
+
+
+def _role(table: dict, ttype) -> str | None:
+    """The role a _role_table gives a token type: its own, else its nearest parent's (None: shown
+    in the ink)."""
+    while ttype is not None and ttype not in table:
+        ttype = ttype.parent
+    return table.get(ttype)
 
 
 # ---------------------------------------------------------------- colours
@@ -319,12 +319,8 @@ class _Highlighter(QtGui.QSyntaxHighlighter):
         try:
             return self._roles[ttype]
         except KeyError:
-            pass
-        kind = ttype
-        while kind is not None and kind not in self._table:
-            kind = kind.parent
-        role = self._roles[ttype] = self._table.get(kind) if kind is not None else None
-        return role
+            role = self._roles[ttype] = _role(self._table, ttype)
+            return role
 
     def _stack(self, state: int) -> tuple:
         """The stack of states a block state stands for (the root's for -1, a block not coloured)."""
@@ -385,7 +381,7 @@ def _py(text: str, q: int) -> int:
     return min(len(text), q - before) if found else q
 
 
-_BREAKS = re.compile("[ ﷐﷑]")  # (Qt takes each for the end of a line: see unkeepable)
+_BREAKS = re.compile("[\u2029\ufdd0\ufdd1]")  # (Qt takes each for the end of a line: see unkeepable)
 
 
 def unkeepable(text: str) -> str:
@@ -480,13 +476,16 @@ def _severity(problem) -> str:
     return "warning" if problem.severity == "warning" else "error"
 
 
+_SEVERITY_STATUS = {"error": "bad", "warning": "busy"}  #: the STATUS colour of a problem, by its _severity
+
+
 def _matched(item, typed: str) -> set:
     """The characters of an item's text that what was typed matched (drawn in bold): those its
     source says (`matched`, as complete.rank() sets it), else a prefix, or the typed characters in
     order."""
     if not typed:
         return set()
-    if getattr(item, "matched", ()):
+    if item.matched:
         return set(item.matched)
     low, want = str(item.text).lower(), typed.lower()
     if low.startswith(want):
@@ -536,8 +535,11 @@ class _Popup(QtWidgets.QWidget):
     moves the selection for it.  Painted from the theme: a glyph for each kind, the label with what
     was typed in bold, the detail on the right, the selected item's doc under the list."""
 
-    ROWS = 12
+    ROWS = 12  #: rows shown at once
     DETAIL = 260  #: the width of a row's detail at most (a longer one is cut there, and shown in full below)
+    PAD = 4  #: between the frame and the rows
+    GLYPH = 16  #: the size of a kind's glyph, at the left of its row
+    TEXT = 30  #: where the labels start, right of the glyphs: in line with the text typed
 
     def __init__(self, owner: QtWidgets.QWidget, picked):
         super().__init__(owner, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
@@ -558,7 +560,7 @@ class _Popup(QtWidgets.QWidget):
         return label, bold, ui.scaled(QtWidgets.QApplication.font(), 0.9)
 
     def row_height(self) -> int:
-        return max(QtGui.QFontMetrics(self._owner.font()).height(), 16) + 6
+        return max(QtGui.QFontMetrics(self._owner.font()).height(), self.GLYPH) + 6
 
     def current(self):
         return self.items[self.row] if 0 <= self.row < len(self.items) else None
@@ -576,9 +578,9 @@ class _Popup(QtWidgets.QWidget):
         sample = items[:60]
         label = max((wide.horizontalAdvance(str(i.text)) for i in sample), default=80)
         detail = min(self.DETAIL, max((fine.horizontalAdvance(_detail(i)) for i in sample), default=0))
-        width = 30 + label + (20 + detail if detail else 0) + 14
+        width = self.TEXT + label + (20 + detail if detail else 0) + 14
         self._doc_lines = 2 if any(i.doc or self._elided(i, fine) for i in items) else 0
-        height = min(self.ROWS, len(items)) * self.row_height() + 8
+        height = min(self.ROWS, len(items)) * self.row_height() + 2 * self.PAD
         if self._doc_lines:
             height += self._doc_lines * fine.lineSpacing() + 12
         self.resize(max(220, min(620, width)), height)
@@ -590,7 +592,7 @@ class _Popup(QtWidgets.QWidget):
         screen = QtGui.QGuiApplication.screenAt(anchor.center()) or (
             self._owner.screen() if hasattr(self._owner, "screen") else None)
         area = screen.availableGeometry() if screen is not None else QtCore.QRect(-99999, -99999, 199998, 199998)
-        x, y = anchor.left() - 30, anchor.bottom() + 3
+        x, y = anchor.left() - self.TEXT, anchor.bottom() + 3
         if y + self.height() > area.bottom() and anchor.top() - self.height() - 3 >= area.top():
             y = anchor.top() - self.height() - 3
         self.move(max(area.left(), min(x, area.right() - self.width())), y)
@@ -657,7 +659,7 @@ class _Popup(QtWidgets.QWidget):
     @_logged
     def mousePressEvent(self, event) -> None:
         y = event.position().y() if hasattr(event, "position") else event.y()
-        row = self.top + int((y - 4) // self.row_height())
+        row = self.top + int((y - self.PAD) // self.row_height())
         if self.top <= row < min(len(self.items), self.top + self.ROWS):
             self.row = row
             self._picked()
@@ -691,17 +693,17 @@ class _Popup(QtWidgets.QWidget):
         shown = range(self.top, min(len(self.items), self.top + self.ROWS))
         for index in shown:
             item = self.items[index]
-            row = QtCore.QRectF(4, 4 + (index - self.top) * h, self.width() - 8, h)
+            row = QtCore.QRectF(self.PAD, self.PAD + (index - self.top) * h, self.width() - 2 * self.PAD, h)
             if index == self.row:
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(QtGui.QColor(t.accent_soft))
                 p.drawRoundedRect(row, 4, 4)
-            self._glyph(p, QtCore.QRectF(row.left() + 4, row.top() + (h - 16) / 2, 16, 16), item.kind,
-                        small, t)
+            glyph = QtCore.QRectF(row.left() + 4, row.top() + (h - self.GLYPH) / 2, self.GLYPH, self.GLYPH)
+            self._glyph(p, glyph, item.kind, small, t)
             detail = _detail(item)
             detail = fine.elidedText(detail, Qt.TextElideMode.ElideRight, self.DETAIL) if detail else ""
             room = fine.horizontalAdvance(detail) + 16 if detail else 0
-            x, right = row.left() + 26, row.right() - 8
+            x, right = self.TEXT, row.right() - 8
             p.save()
             p.setClipRect(QtCore.QRectF(x, row.top(), max(0.0, right - room - x), h))
             ink = QtGui.QColor(ui.STATUS["bad"] if item.danger else t.ink)
@@ -725,7 +727,7 @@ class _Popup(QtWidgets.QWidget):
                 p.setPen(QtGui.QColor(t.muted))
                 p.drawText(QtCore.QRectF(right - room, row.top(), room, h), ui._flags(*ui._RIGHT), detail)
         if self._doc_lines:
-            top = 4 + len(shown) * h + 5
+            top = self.PAD + len(shown) * h + 5
             p.setPen(QtGui.QPen(QtGui.QColor(t.border), 1))
             p.drawLine(QtCore.QPointF(1, top), QtCore.QPointF(self.width() - 1, top))
             item = self.current()  # (its doc; without one, its detail, or what kind it is)
@@ -894,6 +896,9 @@ def _tip(event, tip: str, widget: QtWidgets.QWidget) -> bool:
 class _Gutter(QtWidgets.QWidget):
     """The line numbers, left of the code (Qt's Code Editor example), and a dot on a line with a
     problem (its message on hover)."""
+
+    LEFT = 12  #: the room left of the numbers, for a problem's dot
+    RIGHT = 10  #: the room right of them
 
     def __init__(self, editor: CodeEdit):
         super().__init__(editor)
@@ -1615,8 +1620,7 @@ class CodeEdit(_Completing, QtWidgets.QPlainTextEdit):
                 return "taken"
             self._newline()
             return "edit"
-        if k == Qt.Key.Key_Backspace and not ctrl and not mods & Qt.KeyboardModifier.AltModifier \
-                and self._backspace():
+        if k == Qt.Key.Key_Backspace and not ctrl and not alt and self._backspace():
             return "edit"
         if len(typed) == 1 and typed.isprintable() and self._type_char(typed):
             return "edit"
@@ -1726,7 +1730,7 @@ class CodeEdit(_Completing, QtWidgets.QPlainTextEdit):
         cursor = QtGui.QTextCursor(self.document())
         cursor.setPosition(start)
         cursor.setPosition(end, QtGui.QTextCursor.MoveMode.KeepAnchor)
-        return first, last, start, end, cursor.selectedText().replace(" ", "\n")
+        return first, last, start, end, cursor.selectedText().replace("\u2029", "\n")
 
     def _reselect(self, anchor: int, pos: int) -> None:
         cursor = self.textCursor()
@@ -1957,7 +1961,7 @@ class CodeEdit(_Completing, QtWidgets.QPlainTextEdit):
         `openers`, less indented than it), or None: none (a def or class comes first), or it is
         there already."""
         limit, block = width, block.previous()
-        for _ in range(2000):
+        for _ in range(_LOOK):
             if not block.isValid() or limit == 0:
                 return None
             code = self._code_part(block, block.text()).rstrip()
@@ -2054,7 +2058,8 @@ class CodeEdit(_Completing, QtWidgets.QPlainTextEdit):
         if self._gutter.isHidden():  # (no line numbers: `gutter` False)
             return 0
         digits = len(str(max(1, self._first + max(1, self.blockCount()) - 1)))
-        return 12 + QtGui.QFontMetrics(self.font()).horizontalAdvance("9") * max(2, digits) + 10
+        numbers = QtGui.QFontMetrics(self.font()).horizontalAdvance("9") * max(2, digits)
+        return _Gutter.LEFT + numbers + _Gutter.RIGHT
 
     @_logged
     def _fit_gutter(self, *_) -> None:
@@ -2133,7 +2138,7 @@ class CodeEdit(_Completing, QtWidgets.QPlainTextEdit):
         block = self.firstVisibleBlock()
         top = round(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
         current = -1 if self.isReadOnly() else self.textCursor().blockNumber()
-        right = self._gutter.width() - 10
+        right = self._gutter.width() - _Gutter.RIGHT
         while block.isValid() and top <= area.bottom():
             bottom = top + round(self.blockBoundingRect(block).height())
             if block.isVisible() and bottom >= area.top():
@@ -2146,7 +2151,7 @@ class CodeEdit(_Completing, QtWidgets.QPlainTextEdit):
                     p.save()
                     p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
                     p.setPen(Qt.PenStyle.NoPen)
-                    p.setBrush(QtGui.QColor(ui.STATUS["bad" if kind == "error" else "busy"]))
+                    p.setBrush(QtGui.QColor(ui.STATUS[_SEVERITY_STATUS[kind]]))
                     p.drawEllipse(QtCore.QPointF(6, top + metrics.height() / 2), 3, 3)
                     p.restore()
             block, top = block.next(), bottom
@@ -2212,7 +2217,7 @@ class CodeEdit(_Completing, QtWidgets.QPlainTextEdit):
                     start -= 1
                 else:
                     continue
-            colour = ui.STATUS["busy" if _severity(problem) == "warning" else "bad"]
+            colour = ui.STATUS[_SEVERITY_STATUS[_severity(problem)]]
             fmt = QtGui.QTextCharFormat()
             fmt.setUnderlineStyle(QtGui.QTextCharFormat.UnderlineStyle.WaveUnderline)
             fmt.setUnderlineColor(QtGui.QColor(colour))
@@ -2282,16 +2287,16 @@ class CodeEdit(_Completing, QtWidgets.QPlainTextEdit):
         skip = [(a, b) for a, b, role in self._role_ranges(block) if role in ("string", "comment", "escape")]
         return [i for i in found if not any(a <= i < b for a, b in skip)] if skip else found
 
-    def _match_bracket(self, block, at: int, brackets: list[int], most: int = 2000):
+    def _match_bracket(self, block, at: int, brackets: list[int]):
         """The bracket that matches the one at `at` of `block` (`brackets`: its _brackets): (its
-        block, its index), or None.  Brackets in strings and comments do not count; it looks `most`
+        block, its index), or None.  Brackets in strings and comments do not count; it looks _LOOK
         lines far at most."""
         mine = block.text()[at]
         forward = mine in "([{"
         other = _PAIRS[mine] if forward else {v: k for k, v in _PAIRS.items()}[mine]
         depth = 0
         found = [i for i in brackets if (i >= at if forward else i <= at)]  # (in its own line: from it on)
-        for _ in range(most):
+        for _ in range(_LOOK):
             if not block.isValid():
                 return None
             if found is None:

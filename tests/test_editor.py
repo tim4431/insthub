@@ -1,5 +1,6 @@
 """The code boxes (editor.py), run without a display: colours line by line, the editing keys, the
 popup of completions (from small fake sources), problems, themes, and what a file keeps."""
+import functools
 import logging
 import re
 import sys
@@ -122,16 +123,9 @@ def popup_open(box) -> bool:
 
 # ---------------------------------------------------------------- lexing line by line
 def _roles(language):
-    table, cache = editor._role_table(language), {}
-
-    def role(ttype):
-        if ttype not in cache:
-            kind = ttype
-            while kind is not None and kind not in table:
-                kind = kind.parent
-            cache[ttype] = table.get(kind) if kind is not None else None
-        return cache[ttype]
-    return role
+    """The role of a token type, as the highlighter gives it."""
+    table = editor._role_table(language)
+    return functools.lru_cache(maxsize=None)(lambda ttype: editor._role(table, ttype))
 
 
 def _per_char(tokens, n, role):

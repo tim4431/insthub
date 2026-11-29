@@ -137,16 +137,21 @@ def _property_detail(info: dict) -> str:
     return ", ".join(p for p in parts if p)
 
 
+def _member_item(name: str, kind: str, info: dict) -> Item:
+    """An item for a name of a describe() (`kind`: "command", "property" or "value", as a stream's):
+    a command's signature or a property's unit, limits and "read-only", its doc, the dangerous mark."""
+    detail = info.get("signature", "") if kind == "command" else _property_detail(info) if kind == "property" else ""
+    return Item(name, kind, detail, _first_line(info.get("doc")), danger=bool(info.get("dangerous")))
+
+
 def _members(described: dict) -> list[Item]:
     """What `dev.` offers for a device (its describe(), {} if not known): its commands and
     properties, then what the proxy has (bus, and Bus's shortcuts the device does not shadow)."""
     from .client import Bus
 
     commands, props = described.get("commands") or {}, described.get("properties") or {}
-    items = [Item(name, "command", c.get("signature", ""), _first_line(c.get("doc")), danger=bool(c.get("dangerous")))
-             for name, c in commands.items()]
-    items += [Item(name, "property", _property_detail(p), _first_line(p.get("doc")), danger=bool(p.get("dangerous")))
-              for name, p in props.items()]
+    items = [_member_item(name, "command", c) for name, c in commands.items()]
+    items += [_member_item(name, "property", p) for name, p in props.items()]
     items.append(Item("bus", "module", "Bus", "everything of the device that is not its own: streams, status, ..."))
     bus = {item.text: item for item in _bus()}
     items += [bus[name] for name in sorted(Bus.SHORTCUTS) if name not in commands and name not in props and name in bus]
@@ -178,6 +183,7 @@ _PY_MARK = re.compile(r"#|'''|\"\"\"|['\"]|[()\[\]{},]")
 _PY_END = {q: re.compile(r"\\.|" + re.escape(q) + ("" if len(q) == 3 else r"|\n"), re.DOTALL) for q in ("'", '"', "'''", '"""')}
 _STRING_PREFIX = frozenset("rRbBuUfFtT")
 _TOP_STATEMENT = re.compile(r"\n(?:def|class|async|@)\b")
+_REACH = 2000  #: characters read at most, before or after the cursor, for the rest of a call
 
 
 @dataclasses.dataclass
@@ -355,8 +361,8 @@ def _primary(text: str, end: int, floor: int) -> int:
 
 def _opening(text: str, close: int, floor: int) -> int | None:
     """The bracket that the one at `close` closes (strings in between skipped, as well as can be
-    done backwards), within 2000 characters."""
-    depth, i, low = 0, close, max(floor, close - 2000)
+    done backwards), within _REACH characters."""
+    depth, i, low = 0, close, max(floor, close - _REACH)
     while i >= low:
         ch = text[i]
         if ch in ")]}":
@@ -395,7 +401,7 @@ def _given(arguments: list[str]) -> tuple[int, set[str]]:
 
 def _named_after(text: str, pos: int) -> set[str]:
     """The names given in the rest of a call, after the argument at pos."""
-    depth, i, end = 0, pos, min(len(text), pos + 2000)
+    depth, i, end = 0, pos, min(len(text), pos + _REACH)
     while i < end:
         ch = text[i]
         if ch in "([{":
@@ -496,7 +502,7 @@ def _repaired(source: str, line: int):
 
     def cut(first: int) -> list[str]:  # lines first..line as one `pass`
         text = lines[first - 1]
-        return [*lines[:first - 1], text[:len(text) - len(text.lstrip())] + "pass", *[""] * (line - first),
+        return [*lines[:first - 1], _lead(text) + "pass", *[""] * (line - first),
                 *lines[line:]]
 
     last = cut(line)
@@ -544,11 +550,16 @@ def _python_only(lines: list[str]) -> list[str]:
         if 1 < at <= end - begin:
             text = lines[begin + at - 1]
             above = lines[begin:begin + at - 1]
-            for head in ([*above, text[:len(text) - len(text.lstrip())] + "pass"], [*above, ""]):
+            for head in ([*above, _lead(text) + "pass"], [*above, ""]):
                 if _parsed("\n".join(head))[0] is not None:
                     out[begin:begin + at] = head
                     break
     return out
+
+
+def _lead(text: str) -> str:
+    """The indent a line starts with."""
+    return text[:len(text) - len(text.lstrip())]
 
 
 def _starts_statement(text: str) -> bool:
@@ -614,6 +625,13 @@ def _parameters(args) -> str:
     return f"({', '.join(names)})"
 
 
+def _loaded(dotted: str):
+    """What "a.b.c" names (`from a.b import c`), as Python takes it, if a.b is loaded: its attribute
+    c, read with vars() (never getattr); else None."""
+    module, _, name = dotted.rpartition(".")
+    return vars(sys.modules[module]).get(name) if module in sys.modules else None
+
+
 def _imported(module: str, name: str) -> Item | None:
     """What `from module import name` names, if that module is loaded: its attribute (as Python
     takes it: insthub.device is the function, not the module of that name), else a submodule."""
@@ -656,7 +674,7 @@ class _Python:
         typed = text[start:end]
         # (a line that opens a block, as `for f in freqs:`, is cut to one that does too: with `pass`,
         # the block under it would make the buffer not Python, and it would be read the slow way)
-        lead = typed[:len(typed) - len(typed.lstrip())]
+        lead = _lead(typed)
         below = _NEXT_CODE.match(text, end + 1) if end < len(text) else None
         opens = _COMMENT_END.sub("", typed).rstrip().endswith(":") and below is not None \
             and len(below.group(1).expandtabs(8)) > len(lead.expandtabs(8))
@@ -669,9 +687,6 @@ class _Python:
                 _BUFFERS.pop(next(iter(_BUFFERS)))
             _BUFFERS[key] = found
         return found, line
-
-    def bindings(self, buffer: _Buffer, line: int) -> dict[str, str]:
-        return {} if buffer.view is None else buffer.view.bindings(line)
 
     def device_of(self, node, buffer: _Buffer, line: int) -> str | None:
         """The device an expression is: insthub.device("synth"), a name bound to one, x.with_timeout(1)."""
@@ -722,8 +737,7 @@ class _Python:
         if name is None and node.id in sys.modules and not _defines(buffer, node.id):
             name = node.id  # (typed before its import)
         if name and "." in name:  # from os import path: the attribute, as Python takes it (insthub.device: a function)
-            parent, _, last = name.rpartition(".")
-            found = vars(sys.modules[parent]).get(last) if parent in sys.modules else None
+            found = _loaded(name)
         else:
             found = sys.modules.get(name) if name else None
         for part in parts:
@@ -786,7 +800,7 @@ class _Python:
     def names(self, buffer: _Buffer, line: int) -> list[Item]:
         """The names a word may be: the buffer's (a device's as a device), the recipe's parameters,
         keywords, builtins."""
-        bound = self.bindings(buffer, line)
+        bound = {} if buffer.view is None else buffer.view.bindings(line)
         items = [Item(name, "device", f"device {device}") for name, device in bound.items()]
         items += [Item(name, "name", "a parameter of the recipe") for name in self.ctx.params]
         return [*items, *buffer.names, *_keywords(), *_builtins()]
@@ -908,8 +922,7 @@ class _Python:
                 return _python_params(vars(builtins)[node.id]), {}, ("function",)
             imported = buffer.imports.get(node.id)
             if imported and "." in imported:
-                module, _, name = imported.rpartition(".")
-                value = vars(sys.modules[module]).get(name) if module in sys.modules else None
+                value = _loaded(imported)
                 if callable(value) and not isinstance(value, types.ModuleType):
                     return _python_params(value), {}, ("function",)
         return None
@@ -974,10 +987,7 @@ class _Python:
             key = _NAMED[what[2]][0]
             described = self.described(what[1]).get(key) or {}
             kind = {"commands": "command", "properties": "property"}.get(key, "value")
-            items = [Item(n, kind, info.get("signature", "") if key == "commands" else
-                          _property_detail(info) if key == "properties" else "",
-                          _first_line(info.get("doc")), danger=bool(info.get("dangerous")))
-                     for n, info in described.items() if isinstance(info, dict)]
+            items = [_member_item(n, kind, info) for n, info in described.items() if isinstance(info, dict)]
         elif what[0] == "command":
             items = [Item(v, "value") for v in _values(param, meta.get(param.name)) if isinstance(v, str)]
         else:
