@@ -80,7 +80,7 @@ def main() -> int:
                 if why := problem(target, base):
                     broken.append(f"{md.relative_to(ROOT)}:{number}: {target}: {why}")
     for f in tracked("*.py", "*.toml", "*.md"):
-        if "researches" in f.parts:
+        if "researches" in f.parts or ".claude" in f.parts:  # .claude: this skill names `docs/....md` itself
             continue
         lines = prose(f) if f.suffix == ".md" else enumerate(f.read_text(encoding="utf-8").splitlines(), 1)
         for number, line in lines:
