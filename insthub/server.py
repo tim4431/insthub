@@ -167,13 +167,12 @@ def _uncaught_in_thread(args) -> None:
 class _Slot:
     """Frames of one subscription waiting to be written (at most `maxlen`)."""
 
-    __slots__ = ("pending", "maxlen", "queued", "dropped")
+    __slots__ = ("pending", "maxlen", "queued")
 
     def __init__(self, maxlen: int):
         self.pending: collections.deque = collections.deque()
         self.maxlen = maxlen
         self.queued = False
-        self.dropped = 0
 
 
 class _Sender:
@@ -232,7 +231,6 @@ class _Sender:
                 pending = slot.pending
                 if len(pending) >= slot.maxlen:
                     pending.popleft()
-                    slot.dropped += 1
                 pending.append(segs)
                 if not slot.queued:
                     slot.queued = True
@@ -808,17 +806,19 @@ def _b_latest(rt, args, reply, conn):
     reply(True, None if last is None else [last.seq, last.time, last.data, last.meta])
 
 
-def _b_get(rt, args, reply, conn):
-    p = rt.props.get(args[0])
+def _prop(rt, name: str):
+    p = rt.props.get(name)
     if p is None:
-        raise UnknownCommand(f"{rt.dev.name} has no property {args[0]!r}")
-    rt.submit(_Cmd(args[0], p.get), (), {}, reply)
+        raise UnknownCommand(f"{rt.dev.name} has no property {name!r}")
+    return p
+
+
+def _b_get(rt, args, reply, conn):
+    rt.submit(_Cmd(args[0], _prop(rt, args[0]).get), (), {}, reply)
 
 
 def _b_set(rt, args, reply, conn):
-    p = rt.props.get(args[0])
-    if p is None:
-        raise UnknownCommand(f"{rt.dev.name} has no property {args[0]!r}")
+    p = _prop(rt, args[0])
     if p.set is None:
         raise AttributeError(f"property {args[0]!r} of {rt.dev.name} is read-only")
     rt.submit(_Cmd(args[0], p.set), (args[1],), {}, reply)

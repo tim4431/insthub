@@ -228,10 +228,10 @@ def encode(obj) -> tuple[bytes, list]:
     """Serialize `obj`.  Returns (body, buffers); the buffers are views onto the
     caller's arrays, which must stay unmodified until they have been sent."""
     enc = getattr(_tls, "enc", None)
-    if enc is None or enc._depth:  # first use on this thread, or a re-entrant call
+    if enc is None:  # first use on this thread
+        enc = _tls.enc = _Encoder()
+    elif enc._depth:  # a re-entrant call (an encode= of register_type that encodes): an encoder of its own
         enc = _Encoder()
-        if getattr(_tls, "enc", None) is None:
-            _tls.enc = enc
     enc.buffers = buffers = []
     try:
         return enc.pack(obj), buffers

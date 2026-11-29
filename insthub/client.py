@@ -41,6 +41,9 @@ _log = logging.getLogger("insthub")
 #: Sent with a pause, so that this program can tell its own pause from somebody else's, also on a
 #: server it reaches over TCP (which sees an address, not a process).
 PROCESS_TOKEN = uuid.uuid4().hex[:16]
+#: Seconds a request of insthub's own (describe, status, subscribe, info, ...) waits for its reply
+#: when no timeout is set: unlike a device's command, it never takes long.
+_BUS_TIMEOUT = 10.0
 
 
 def program_label() -> str:
@@ -319,7 +322,7 @@ class _SocketTransport:
     goes away the next call reconnects, and live subscriptions are restored in
     the background."""
 
-    def __init__(self, address: str, connect_timeout: float = 5.0):
+    def __init__(self, address: str, connect_timeout: float):
         self.address = address
         self._lock = threading.Lock()  # socket writes, ids, the pending table
         self._connect_lock = threading.Lock()
@@ -466,17 +469,13 @@ class _SocketTransport:
         raise ConnectionLost(f"cannot send to {self.address}")
 
     def request(self, device, method, args, kwargs, retry: bool = True) -> CallFuture:
-        body, buffers = codec.encode([device, method, codec.lift(list(args)) if args else [],
-                                      codec.lift(kwargs) if kwargs else kwargs])
         fut = CallFuture()
         fut.where = f"{device}.{method}"
-        self._send(body, buffers, fut, retry)
+        self._send(*_call(device, method, args, kwargs), fut, retry)
         return fut
 
     def notify(self, device, method, args, kwargs) -> None:
-        body, buffers = codec.encode([device, method, codec.lift(list(args)) if args else [],
-                                      codec.lift(kwargs) if kwargs else kwargs])
-        self._send(body, buffers, None)
+        self._send(*_call(device, method, args, kwargs), None)
 
     # -- subscriptions ---------------------------------------------------------
     def _request_subscribe(self, sub: Subscription, retry: bool = True) -> CallFuture:
@@ -488,7 +487,7 @@ class _SocketTransport:
             self._next_id += 1
         self._subs[sub._id] = sub
         try:
-            self._request_subscribe(sub).result(10.0)
+            self._request_subscribe(sub).result(_BUS_TIMEOUT)
         except BaseException:
             self._subs.pop(sub._id, None)
             raise
@@ -517,6 +516,12 @@ class _SocketTransport:
             _shutdown(sock)
         for sub in list(self._subs.values()):
             sub.close()
+
+
+def _call(device, method, args, kwargs) -> tuple[bytes, list]:
+    """The body of a CALL message, and its buffers (large byte strings travel out of band)."""
+    return codec.encode([device, method, codec.lift(list(args)) if args else [],
+                         codec.lift(kwargs) if kwargs else kwargs])
 
 
 def _shutdown(sock) -> None:
@@ -619,16 +624,17 @@ class Bus:
     def describe(self, refresh: bool = True) -> dict:
         """Commands, properties, streams, tasks and status of the device."""
         if refresh:
-            self._info.update(self._t.request(self.name, "$describe", (), {}).result(self.timeout or 10.0))
+            fresh = self._t.request(self.name, "$describe", (), {}).result(self.timeout or _BUS_TIMEOUT)
+            self._info.update(fresh)
         return self._info
 
     def status(self) -> dict:
         """Is the hardware connected, what is it doing, last error."""
-        return self._t.request(self.name, "$status", (), {}).result(self.timeout or 10.0)
+        return self._t.request(self.name, "$status", (), {}).result(self.timeout or _BUS_TIMEOUT)
 
     def state(self) -> dict:
         """The device's current state dict (also the stream "state")."""
-        return self._t.request(self.name, "$state", (), {}).result(self.timeout or 10.0)
+        return self._t.request(self.name, "$state", (), {}).result(self.timeout or _BUS_TIMEOUT)
 
     def subscribe(self, stream: str, callback=None, *, queue: int = 0, retained: bool = True) -> Subscription:
         """Subscribe to a stream.
@@ -642,7 +648,7 @@ class Bus:
 
     def latest(self, stream: str) -> Frame | None:
         """The last frame published on a stream (None if there was none), without subscribing."""
-        got = self._t.request(self.name, "$latest", (stream,), {}).result(self.timeout or 10.0)
+        got = self._t.request(self.name, "$latest", (stream,), {}).result(self.timeout or _BUS_TIMEOUT)
         return None if got is None else Frame(stream, *got)
 
     def call(self, command: str, *args, **kwargs):
@@ -660,7 +666,8 @@ class Bus:
 
     def task(self, name: str, enabled: bool | None = None, interval: float | None = None) -> dict:
         """Start / stop a periodic task of the device or change its interval."""
-        return self._t.request(self.name, "$task", (name, enabled, interval), {}).result(self.timeout or 10.0)
+        future = self._t.request(self.name, "$task", (name, enabled, interval), {})
+        return future.result(self.timeout or _BUS_TIMEOUT)
 
     def release(self) -> dict:
         """Close the hardware session (e.g. to use the vendor's software).  The next command reopens it."""
@@ -725,7 +732,7 @@ class DeviceProxy:
 
     def __init__(self, transport, name: str, timeout: float | None = None, info: dict | None = None):
         if info is None:
-            info = transport.request(name, "$describe", (), {}).result(timeout or 10.0)
+            info = transport.request(name, "$describe", (), {}).result(timeout or _BUS_TIMEOUT)
         d = self.__dict__
         d["_t"], d["_name"], d["_timeout"] = transport, name, timeout
         d["_commands"], d["_props"] = info["commands"], info["properties"]
@@ -751,7 +758,7 @@ class DeviceProxy:
             # Unknown name: the server may have been restarted with new code since we asked.
             d["_refreshed"] = time.monotonic()
             try:
-                fresh = d["_t"].request(d["_name"], "$describe", (), {}).result(d["_timeout"] or 10.0)
+                fresh = d["_t"].request(d["_name"], "$describe", (), {}).result(d["_timeout"] or _BUS_TIMEOUT)
             except Exception:
                 break
             commands.clear()
@@ -796,7 +803,7 @@ class Client:
     def info(self) -> dict:
         """What the server says about itself now: its hello (see `hello`), and "clients", the
         programs connected to it."""
-        return self._t.request("", "info", (), {}).result(self.timeout or 10.0)
+        return self._t.request("", "info", (), {}).result(self.timeout or _BUS_TIMEOUT)
 
     @property
     def hello(self) -> dict:
@@ -826,19 +833,19 @@ class Client:
             raise BusError(f"{self._t.hello.get('server') or self.address} runs an older insthub, which keeps "
                            "no log for others to read: update insthub there and restart it, or read its output "
                            "where it runs (its terminal, or `insthub service logs NAME` on that computer)")
-        return self._t.request("", "logs", (n, level, since), {}).result(self.timeout or 10.0)
+        return self._t.request("", "logs", (n, level, since), {}).result(self.timeout or _BUS_TIMEOUT)
 
     def devices(self) -> list[str]:
         return list(self.info()["devices"])
 
     def describe(self) -> dict:
         """`describe()` of every device, by name."""
-        return self._t.request("", "devices", (), {}).result(self.timeout or 10.0)
+        return self._t.request("", "devices", (), {}).result(self.timeout or _BUS_TIMEOUT)
 
     def ping(self) -> float:
         """Round-trip time of an empty call, in seconds."""
         start = time.perf_counter()
-        self._t.request("", "ping", (), {}).result(self.timeout or 10.0)
+        self._t.request("", "ping", (), {}).result(self.timeout or _BUS_TIMEOUT)
         return time.perf_counter() - start
 
     def device(self, name: str, timeout: float | None = None) -> DeviceProxy:

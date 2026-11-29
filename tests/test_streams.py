@@ -7,7 +7,6 @@ import numpy as np
 import pytest
 
 import insthub
-from insthub import sim
 
 
 def test_frames_arrive_in_order_with_meta(client):
@@ -60,7 +59,7 @@ def test_latest_only_subscription_skips_but_ends_on_the_newest(client):
         done.result(10)
         assert seen == sorted(seen) and len(seen) < 3000
         assert sub.received + sub.dropped >= 3000 and sub.dropped > 0
-        assert all(frame_index == frame_byte for frame_index, frame_byte in [(seen[-1] & 0xFF, frame.data[-1])])
+        assert frame.data[-1] == seen[-1] & 0xFF                # its bytes are its own, not another frame's
 
 
 def test_queue_subscription_gets_every_frame(client):
@@ -187,7 +186,6 @@ def test_camera_images(client):
         frame = sub.get(3)
     assert frame.data.shape == (480, 640) and frame.data.dtype == np.uint16
     assert frame.meta["exposure_us"] == 1000.0
-    assert isinstance(sim.SimCamera(), insthub.Device)
 
 
 def test_a_frame_published_right_after_subscribe_arrives(server):

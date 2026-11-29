@@ -47,6 +47,7 @@ _HAS_SENDMSG = hasattr(socket.socket, "sendmsg")
 CAN_TRY_SEND = bool(_DONTWAIT and _HAS_SENDMSG)
 _IOV_MAX = 512
 _SOCKBUF = 1 << 20
+_RECV_BUF = 1 << 16  #: the receive buffer of a FrameReader: messages up to this size are parsed out of it
 
 
 def frame(mtype: int, tag: int, body: bytes, buffers=()) -> list:
@@ -121,23 +122,22 @@ class FrameReader:
     into the uninitialized numpy array they will be decoded as.  Given the set of
     message types this side knows, it skips any other (see the module docstring)."""
 
-    def __init__(self, sock: socket.socket, types: frozenset | None = None, bufsize: int = 1 << 16):
+    def __init__(self, sock: socket.socket, types: frozenset | None = None):
         self._sock = sock
         self._types = types  #: the message types `read()` returns (None: all); others are skipped
         self._skipped: set[int] = set()
-        self._size = bufsize
-        self._buf = bytearray(bufsize)
+        self._buf = bytearray(_RECV_BUF)
         self._mv = memoryview(self._buf)
         self._r = self._w = 0
 
     def _need(self, n: int) -> None:
-        """Have `n` (<= bufsize) contiguous unread bytes at `_r`."""
+        """Have `n` (<= _RECV_BUF) contiguous unread bytes at `_r`."""
         have = self._w - self._r
         if have >= n:
             return
         if have == 0:
             self._r = self._w = 0
-        elif self._r + n > self._size:  # no room at the tail: move the unread part to the front
+        elif self._r + n > _RECV_BUF:  # no room at the tail: move the unread part to the front
             self._buf[:have] = self._buf[self._r:self._w]
             self._r, self._w = 0, have
         recv_into, mv = self._sock.recv_into, self._mv
@@ -189,13 +189,13 @@ class FrameReader:
         blen, nbuf, mtype, _flags, tag = _PREFIX.unpack_from(self._buf, self._r)
         self._r += _PREFIX_SIZE
         if nbuf:
-            if 8 * nbuf <= self._size:
+            if 8 * nbuf <= _RECV_BUF:
                 self._need(8 * nbuf)
                 sizes = struct.unpack_from(f"<{nbuf}Q", self._buf, self._r)
                 self._r += 8 * nbuf
             else:
                 sizes = struct.unpack(f"<{nbuf}Q", self._exact(8 * nbuf))
-        if blen <= self._size:
+        if blen <= _RECV_BUF:
             self._need(blen)
             body = self._mv[self._r:self._r + blen]
             self._r += blen

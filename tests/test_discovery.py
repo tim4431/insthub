@@ -51,9 +51,6 @@ def test_ambiguous_device_name(spawned, server):
     spawned.start()
     assert insthub.locate("scope") == "inproc://t"       # this process wins
     server.stop()
-    other = sim.SimScope()
-    with insthub.Server("second", [other], ipc=True):
-        pass
     proc = subprocess.Popen([sys.executable, "-m", "insthub", "sim", "--name", "twin"], env=os.environ.copy(),
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:

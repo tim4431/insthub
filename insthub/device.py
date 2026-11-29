@@ -216,6 +216,11 @@ class Frame:
         return f"Frame({self.stream!r} #{self.seq}, {summarize(self.data)}, meta={self.meta})"
 
 
+def _encoded(frame: Frame) -> tuple:
+    """A frame as remote subscribers get it: the body of a DATA message, and its buffers."""
+    return codec.encode([frame.seq, frame.time, codec.lift(frame.data), frame.meta])
+
+
 def summarize(value) -> str:
     """Short description of a value for listings: 'float32[1000]', 'dict(3)', 'float'."""
     if isinstance(value, np.ndarray):
@@ -607,10 +612,9 @@ class _Runtime:
         device thread itself (a device calling its own proxy), else queued."""
         paused = self.paused
         if cmd.concurrent:
-            try:  # (the command or task running when a pause came in may call its own device until it ends)
-                if paused is not None and not cmd.while_paused and \
-                        (self._paused_closed or threading.current_thread() is not self.thread):
-                    raise self._paused_error(paused)
+            try:
+                if not cmd.while_paused:
+                    self._refuse_if_paused(nested=threading.current_thread() is self.thread)
                 ok, result = True, cmd.fn(*args, **kwargs)
             except Exception as e:
                 ok, result = False, e
@@ -656,7 +660,7 @@ class _Runtime:
                     break
                 if not self.running:  # stopping: what has not started yet is cancelled, not run
                     if item is not None and item is not _WAKE:
-                        item[3](False, BusError(f"device {dev.name!r} stopped before running {item[0].name}"))
+                        self._cancel(*item)
                     continue
                 if item is not None and item is not _WAKE:
                     self._execute(*item)
@@ -664,23 +668,26 @@ class _Runtime:
                     self._run_due(tasks)
         finally:
             self.running = False
-            self._close("server stopped")
+            self._close()
             while True:  # nobody will run what is still queued: tell the callers
                 try:
                     item = q.get_nowait()
                 except queue.Empty:
                     break
                 if item is not _STOP and item is not _WAKE:
-                    item[3](False, BusError(f"device {dev.name!r} stopped before running {item[0].name}"))
+                    self._cancel(*item)
+
+    def _cancel(self, cmd: _Cmd, args, kwargs, reply) -> None:
+        """Tell the caller of a queued command that it will not run: the device stopped first."""
+        reply(False, BusError(f"device {self.dev.name!r} stopped before running {cmd.name}"))
 
     def _execute(self, cmd: _Cmd, args, kwargs, reply, nested: bool = False) -> None:
         """Run one command on the device thread.  `nested`: called by the command or task running
         now (a device calling its own proxy), which may go on until the pause closes the session."""
         outer, self.busy = self.busy, cmd.name
         try:
-            paused = self.paused
-            if paused is not None and not cmd.while_paused and (self._paused_closed or not nested):
-                raise self._paused_error(paused)
+            if not cmd.while_paused:
+                self._refuse_if_paused(nested)
             if cmd.needs_open and not self.opened:
                 self.ensure_open(nested=nested)
             result = cmd.fn(*args, **kwargs)
@@ -699,9 +706,7 @@ class _Runtime:
             self.dev.log.exception("could not deliver the result of %s", cmd.name)
 
     def ensure_open(self, force: bool = False, nested: bool = False) -> None:
-        paused = self.paused
-        if paused is not None and (self._paused_closed or not nested):
-            raise self._paused_error(paused)
+        self._refuse_if_paused(nested)
         if self.opened:
             return
         dev = self.dev
@@ -712,9 +717,7 @@ class _Runtime:
                 raise DeviceNotConnected(
                     f"{dev.name}: not connected ({self.last_error}); next attempt in {wait:.1f} s")
             time.sleep(wait)  # it worked until just now: give the instrument a moment, then reopen
-            paused = self.paused  # (paused meanwhile: then it is not opened)
-            if paused is not None and (self._paused_closed or not nested):
-                raise self._paused_error(paused)
+            self._refuse_if_paused(nested)  # (paused meanwhile: then it is not opened)
         self.last_attempt = time.monotonic()
         try:
             dev.open()
@@ -732,7 +735,7 @@ class _Runtime:
         self.last_error = None
         dev.log.info("connected")
 
-    def _close(self, reason: str) -> None:
+    def _close(self) -> None:
         if not self.opened:
             return
         self.opened = False
@@ -742,9 +745,9 @@ class _Runtime:
         except Exception as e:
             self.dev.log.debug("close failed: %s", e)
 
-    def release(self, reason: str = "released") -> None:
-        self._close(reason)
-        self.last_error = reason
+    def release(self) -> None:
+        self._close()
+        self.last_error = "released"
         self.last_attempt = float("-inf")  # the next command may reopen at once
 
     def _after_error(self, exc: Exception) -> None:
@@ -753,7 +756,7 @@ class _Runtime:
         if self.opened and isinstance(exc, self.dev.link_errors):
             self.last_error = f"{type(exc).__name__}: {exc}"
             self.dev.log.warning("link error (%s); dropping the session", self.last_error)
-            self._close("link error")
+            self._close()
 
     # -- pausing ----------------------------------------------------------
     def pause(self, by: dict | None = None) -> None:
@@ -770,7 +773,7 @@ class _Runtime:
         if not self._paused_closed:  # whether it was open is known only now, after the command that ran
             self._before_pause = (self.opened, self.last_error)
             self._paused_closed = True
-        self._close("paused")
+        self._close()
         self.last_error = "paused"
         return self.status()
 
@@ -789,6 +792,14 @@ class _Runtime:
                     except DeviceNotConnected:
                         pass  # the status says why
         return self.status()
+
+    def _refuse_if_paused(self, nested: bool) -> None:
+        """Raise DevicePaused while the device is paused.  A `nested` call (by the command or task
+        that was running when the pause came in, to its own device) may go on until the pause has
+        closed the session."""
+        paused = self.paused
+        if paused is not None and (self._paused_closed or not nested):
+            raise self._paused_error(paused)
 
     def _paused_error(self, paused: dict) -> DevicePaused:
         since = time.strftime("%H:%M:%S", time.localtime(paused["since"]))
@@ -856,7 +867,7 @@ class _Runtime:
                         st.sinks = tuple(s for s in st.sinks if s is not sink)
                 else:
                     if encoded is None:  # serialized once, however many remote subscribers
-                        encoded = codec.encode([frame.seq, frame.time, codec.lift(data), meta])
+                        encoded = _encoded(frame)
                     sink.post(encoded)
 
     def add_sink(self, name: str, sink, retained: bool) -> None:
@@ -868,7 +879,7 @@ class _Runtime:
                 if sink.local:
                     sink.deliver(last)
                 else:
-                    sink.post(codec.encode([last.seq, last.time, codec.lift(last.data), last.meta]))
+                    sink.post(_encoded(last))
 
     def remove_sink(self, name: str, sink) -> None:
         st = self.streams.get(name)

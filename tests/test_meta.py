@@ -421,7 +421,3 @@ def test_help_and_insthub_info_say_it():
                                         "      coupling: one of 'AC', 'DC'"]
     assert insthub.client.meta_text({"max": 5, "unit": "V", "step": 0.1}) == "at most 5 V, in steps of 0.1"
     assert insthub.client.meta_text({"unit": "s"}) == "s" and insthub.client.meta_text({}) == ""
-
-
-def test_the_server_announces_it(client):
-    assert client.supports("meta") and client.supports("dangerous")

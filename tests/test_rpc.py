@@ -230,7 +230,8 @@ def test_shortcuts_yield_to_device_commands(server):
 
 def test_the_hello_says_version_and_features(client):
     assert client.info()["version"] == insthub.__version__
-    assert client.features == FEATURES and client.supports("pause") and not client.supports("teleport")
+    assert client.features == FEATURES and not client.supports("teleport")
+    assert all(client.supports(name) for name in ("pause", "meta", "dangerous", "logs"))  # what clients ask for
 
 
 def test_the_version_has_one_source():
