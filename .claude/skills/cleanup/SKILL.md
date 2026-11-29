@@ -33,7 +33,7 @@ description: Tidy the work that has landed since the last "Cleanup of" commit so
 Run everything from the repo root with the project's virtualenv.
 
 - Tests: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q -p no:cacheprovider <files>`. The whole suite takes about two minutes, so run the topic's own files while working and the whole suite before each commit.
-- Lint: `.venv/bin/ruff check <files>`. The repo carries some findings already (blind `except Exception` at thread boundaries, `subprocess.run` without `check`). A topic must add none to the files it touched; record the count before you start. Never run `ruff format`: the repo is not formatted by it, and reformatting is a restyle.
+- Lint: `.venv/bin/ruff check insthub tests examples docs .claude/skills` (not `.`, which also lints the copies in `.claude/worktrees/`). The repo carries some findings already (blind `except Exception` at thread boundaries, `subprocess.run` without `check`). A topic must add none to the files it touched; record the count before you start. Never run `ruff format`: the repo is not formatted by it, and reformatting is a restyle.
 - Docs: `.venv/bin/python .claude/skills/cleanup/check_docs.py` checks every relative link and anchor in the Markdown files, and every `docs/....md#anchor` that code names in a comment or docstring.
 - Core footprint: `tests/test_footprint.py` fails if `import insthub` loads anything beyond the core modules (`device`, `server`, `client`, `codec`, `wire`, `registry`, `errors`, `_version`). Moving code into the core must not add an import there.
 
