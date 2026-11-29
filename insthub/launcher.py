@@ -31,6 +31,14 @@ def data_dir() -> Path:
     return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
 
 
+def _menu_entry() -> Path:
+    return data_dir() / "applications" / f"{APP_ID}.desktop"
+
+
+def _icon() -> Path:
+    return data_dir() / "icons" / "hicolor" / "scalable" / "apps" / f"{APP_ID}.svg"
+
+
 def desktop_dir() -> Path | None:
     """The user's desktop folder (its name depends on the language), or None if there is none."""
     path = None
@@ -52,8 +60,8 @@ def _quote(arg: str) -> str:
     return '"' + arg.replace("%", "%%") + '"'
 
 
-def entry_text(icon: str | Path, python: str | None = None, args: tuple = ()) -> str:
-    command = " ".join(_quote(part) for part in (python or sys.executable, "-m", "insthub", "gui", *args))
+def entry_text(icon: str | Path, args: tuple = ()) -> str:
+    command = " ".join(_quote(part) for part in (sys.executable, "-m", "insthub", "gui", *args))
     return f"""[Desktop Entry]
 Type=Application
 Version=1.5
@@ -70,16 +78,16 @@ StartupWMClass={APP_ID}
 """  # (StartupNotify: the desktop shows it as starting until a window comes up: started to the tray, none does)
 
 
-def install(desktop: bool = True, python: str | None = None) -> list[Path]:
+def install(desktop: bool = True) -> list[Path]:
     """Write the launcher (and the desktop icon); returns the files written.  Again to update them."""
     if not sys.platform.startswith("linux"):
         raise BusError("`insthub gui --install` writes a Linux desktop launcher; elsewhere, make a shortcut to "
                        f"`{sys.executable} -m insthub gui` by hand")
-    icon = data_dir() / "icons" / "hicolor" / "scalable" / "apps" / f"{APP_ID}.svg"
+    icon = _icon()
     icon.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(ICON, icon)
-    text = entry_text(icon, python)
-    menu = data_dir() / "applications" / f"{APP_ID}.desktop"
+    text = entry_text(icon)
+    menu = _menu_entry()
     menu.parent.mkdir(parents=True, exist_ok=True)
     menu.write_text(text)
     written = [menu, icon]
@@ -103,11 +111,11 @@ def autostart() -> bool:
     return autostart_path().is_file()
 
 
-def set_autostart(on: bool, python: str | None = None) -> None:
+def set_autostart(on: bool) -> None:
     path = autostart_path()
     if on:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(entry_text(ICON, python, args=("--tray",)) + "X-GNOME-Autostart-enabled=true\n")
+        path.write_text(entry_text(ICON, args=("--tray",)) + "X-GNOME-Autostart-enabled=true\n")
     else:
         path.unlink(missing_ok=True)
 
@@ -116,8 +124,7 @@ def uninstall() -> list[Path]:
     """Remove what `install()` and `set_autostart()` wrote; returns the files removed."""
     removed = []
     folder = desktop_dir()
-    for path in (autostart_path(), data_dir() / "applications" / f"{APP_ID}.desktop",
-                 data_dir() / "icons" / "hicolor" / "scalable" / "apps" / f"{APP_ID}.svg",
+    for path in (autostart_path(), _menu_entry(), _icon(),
                  *([folder / f"{APP_ID}.desktop"] if folder else [])):
         if path.exists():
             path.unlink()

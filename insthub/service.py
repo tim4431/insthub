@@ -54,6 +54,7 @@ PREFIX = "insthub-"
 WAIT = 60.0  #: seconds install, start and restart wait for the server to announce itself
 MARK = "# Written by `insthub service install`"  #: how the first line of every unit insthub writes begins
 UNIT_FORMAT = 2  #: the format of the units this insthub writes (unit_text), said in their first line
+_ASK_TIMEOUT = 120  #: seconds ask_python gives a Python to do what it is asked (import the drivers, ...)
 
 #: What an older insthub wrote where this one writes something else, for _judge: {(section, key): the
 #: values older unit_texts gave it, None for "not written at all"}.  Units of format 1 (which did not say
@@ -137,18 +138,18 @@ def ask_python(python: str, code: str, *args: str, cwd: str | Path, doing: str) 
     """Run `python -c code REPORT ARGS...` in the folder `cwd`, where `code` writes what it found,
     as JSON, to the file REPORT: not to stdout, which the drivers it imports may write to as well.
     Returns (that report, or None if it wrote none: it is not a Python, or it crashed; what it
-    wrote to stderr).  Raises BusError if `python` cannot be run, or takes more than 120 s to do
-    what `doing` says ("import the drivers")."""
+    wrote to stderr).  Raises BusError if `python` cannot be run, or takes more than _ASK_TIMEOUT
+    seconds to do what `doing` says ("import the drivers")."""
     with tempfile.TemporaryDirectory(prefix="insthub-check-") as folder:
         report = Path(folder) / "report.json"
         try:
             result = subprocess.run([python, "-c", code, str(report), *args], cwd=cwd, capture_output=True,
-                                    text=True, errors="replace", timeout=120, check=False)  # (a vendor
+                                    text=True, errors="replace", timeout=_ASK_TIMEOUT, check=False)  # (a vendor
             # library may write bytes of another encoding to stderr: they must not stop the check)
         except OSError as e:
             raise BusError(f"cannot run {python}: {e}") from None
         except subprocess.TimeoutExpired:
-            raise BusError(f"{python} took more than 120 s to {doing}") from None
+            raise BusError(f"{python} took more than {_ASK_TIMEOUT} s to {doing}") from None
         try:
             return json.loads(report.read_text()), result.stderr
         except (OSError, ValueError):
@@ -328,7 +329,7 @@ def _systemctl(*args: str, check: bool = True) -> subprocess.CompletedProcess:
 
 
 def install(target: str | Path, name: str | None = None, start: bool = True, python: str | None = None,
-            login: bool | None = None, wait: float | None = None) -> Path:
+            login: bool | None = None) -> Path:
     """Register the server of `target` as the service insthub-NAME and start it (and wait for
     it, as start() does).  Installing again under the same name replaces the old definition.
     `python`: the interpreter the service runs (default: the one the file needs, as `insthub
@@ -368,7 +369,7 @@ def install(target: str | Path, name: str | None = None, start: bool = True, pyt
         _systemctl("disable", path.name, check=False)
     if start:
         try:
-            _begin("restart" if existed else "start", name, wait)
+            _begin("restart" if existed else "start", name)
         except BusError as e:
             raise BusError(f"installed {path}, but {e}") from None
     return path
@@ -390,11 +391,10 @@ def remove(name: str) -> None:
     _systemctl("reset-failed", path.name, check=False)
 
 
-def start(name: str, wait: float | None = None) -> int | None:
-    """Start it (also one that gave up after too many restarts), and wait up to `wait` seconds
-    (default WAIT; 0: not at all) until its server has announced itself (_wait_up).  Returns that
-    server's pid."""
-    return _begin("start", name, wait)
+def start(name: str) -> int | None:
+    """Start it (also one that gave up after too many restarts), and wait up to WAIT seconds until
+    its server has announced itself (_wait_up).  Returns that server's pid."""
+    return _begin("start", name)
 
 
 def stop(name: str) -> None:
@@ -412,13 +412,14 @@ def disable(name: str) -> None:
     _systemctl("disable", _unit(name))
 
 
-def restart(name: str, wait: float | None = None) -> int | None:
+def restart(name: str) -> int | None:
     """Restart, e.g. after changing the server's code or config, and wait as start() does."""
-    return _begin("restart", name, wait)
+    return _begin("restart", name)
 
 
-def _begin(what: str, name: str, wait: float | None) -> int | None:
-    """systemctl `what` ("start", "restart", or "try-restart": a restart only if it runs), then _wait_up."""
+def _begin(what: str, name: str, wait: float | None = None) -> int | None:
+    """systemctl `what` ("start", "restart", or "try-restart": a restart only if it runs), then _wait_up
+    (up to `wait` seconds, default WAIT)."""
     unit = _unit(name)
     _systemctl("reset-failed", unit, check=False)  # what failed before (or gave up) starts again by hand, and
     # its counts of restarts and starts begin anew (reset-failed starts nothing)
@@ -586,8 +587,8 @@ def update(names: list[str] | None = None, *, check: bool = False, wait: float |
     says.  A stale unit is written anew with the same file and the same Python, never another one,
     then systemd reloads it; it is written in place, so whether it starts at login stays as it was.
     A running service whose unit was written anew, or whose server runs older code (outdated), is
-    restarted, waiting up to `wait` seconds as restart() does.  A service that does not run is never
-    started; one up to date is left alone.  `check`: only find out, change nothing.
+    restarted, waiting as restart() does (up to `wait` seconds, default WAIT).  A service that does
+    not run is never started; one up to date is left alone.  `check`: only find out, change nothing.
     Each service is looked at again just before its turn, since an earlier one's restart takes a
     while: one stopped meanwhile is not started, and its restart is systemd's try-restart, which
     never starts a service that has stopped.

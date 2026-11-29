@@ -169,6 +169,13 @@ def _set_meta(dev: Device, tables: dict) -> None:
         dev.set_meta(name, **meta)
 
 
+def _describe(dev: Device, text: str) -> None:
+    """`description`: what this device is, in a few words, for the people who see it."""
+    if not isinstance(inspect.getattr_static(dev, "description", None), (str, type(None))):
+        raise ConfigError(f"description: {type(dev).__name__} has a command or property of that name")
+    dev.description = text.strip() or None
+
+
 #: insthub's own keys of a [devices.NAME] table; every other key is a constructor argument.  A key
 #: added here takes its name away from constructors (only `kwargs` can then reach a parameter of
 #: that name; validate() says so).  driver, path, args and kwargs make the device: see _make().
@@ -191,15 +198,8 @@ _RESERVED: dict[str, _Key] = {
     "meta": _Key(_TABLES, load=_metadata, apply=_set_meta),
     "poll": _Key(_SECONDS_EACH, apply=_sets("poll", dict)),
     "dangerous": _Key(_NAMES_OR_ALL, apply=_sets("dangerous", lambda names: names if names is True else tuple(names))),
-    "description": _Key(_TEXT, apply=lambda dev, text: _describe(dev, text)),
+    "description": _Key(_TEXT, apply=_describe),
 }
-
-
-def _describe(dev: Device, text: str) -> None:
-    """`description`: what this device is, in a few words, for the people who see it."""
-    if not isinstance(inspect.getattr_static(dev, "description", None), (str, type(None))):
-        raise ConfigError(f"description: {type(dev).__name__} has a command or property of that name")
-    dev.description = text.strip() or None
 
 #: The keys of the [server] table.
 _SERVER_KEYS = ("name", "tcp", "ipc")
@@ -358,7 +358,11 @@ def validate(name: str, spec: dict, advise: bool = False) -> tuple[object, list[
     gui = [m for m in absent if m in sys.modules]
     if advise and gui:
         _warn(gui_warning(where, spec["driver"], gui))
-    problems = [*wrong.values(), *_key_problems(where, spec, cls, wrong)]
+    for key, _, rule in _own_keys(spec):
+        if rule.wrap and key not in wrong and _is_device(cls):
+            _warn(f"{where} {key}: does nothing for {spec['driver']}, a Device subclass (it is an option for "
+                  "drivers that insthub wraps)")
+    problems = [*wrong.values(), *_loaded_problems(where, spec, wrong)]
     if not wrong.keys() & {"args", "kwargs"}:  # else the arguments cannot be told, or checked
         problems += _argument_problems(where, name, spec, cls, advise)
     return cls, problems
@@ -369,17 +373,6 @@ def _wrong_kinds(name: str, spec: dict) -> dict[str, str]:
     own keys whose value is not of its kind."""
     return {key: f"[devices.{name}] {key}: should be {rule.kind.what}, not {_shown(value)}"
             for key, value, rule in _own_keys(spec) if not rule.kind.test(value)}
-
-
-def _key_problems(where: str, spec: dict, cls, wrong: dict) -> list[str]:
-    """validate()'s half about insthub's own keys that have their kind of value: what they
-    name must load (_loaded_problems).  Warns about an option of wrapped drivers given to a
-    Device subclass."""
-    for key, _, rule in _own_keys(spec):
-        if rule.wrap and key not in wrong and _is_device(cls):
-            _warn(f"{where} {key}: does nothing for {spec['driver']}, a Device subclass (it is an option for "
-                  "drivers that insthub wraps)")
-    return _loaded_problems(where, spec, wrong)
 
 
 def _loaded_problems(where: str, spec: dict, wrong: dict, imports: bool = True) -> list[str]:
@@ -573,11 +566,9 @@ def device_folder(spec, base: str | Path | None) -> Path | None:
     return (Path(base or ".") / Path(path).expanduser()).resolve()
 
 
-def _counted_from(devices, folder: Path):
+def _counted_from(devices: dict, folder: Path) -> dict:
     """The [devices] tables of a file in `folder`, with each relative `path` counted from there
     (device_folder)."""
-    if not isinstance(devices, dict):
-        return devices
     return {name: {**spec, "path": str(found)} if (found := device_folder(spec, folder)) is not None else spec
             for name, spec in devices.items()}
 

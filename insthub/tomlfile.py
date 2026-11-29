@@ -121,6 +121,7 @@ class _Statement:
 
 
 def _walk(d) -> tuple:
+    """The keys down a table of one key each: {"a": {"b": {}}} -> ("a", "b")."""
     path = []
     while isinstance(d, dict) and len(d) == 1:
         (k, d), = d.items()
@@ -145,15 +146,6 @@ def _equals_at(line: str) -> int:
             return i
         i += 1
     raise ValueError(f"not a key = value line: {line.strip()!r}")
-
-
-def _key_path(line: str) -> tuple:
-    d = tomllib.loads(line[:_equals_at(line)] + "= 0")
-    path = []
-    while isinstance(d, dict):
-        (k, d), = d.items()
-        path.append(k)
-    return tuple(path)
 
 
 def _entry_end(lines: list[str], i: int) -> int:
@@ -228,7 +220,8 @@ def _statements(lines: list[str], ends: list | None = None) -> list[_Statement]:
                         if j >= len(lines):
                             raise ValueError(f"line {i + 1}: cannot read {bare!r}") from None
                         j += 1
-            out.append(_Statement("entry", lines[i:j], _key_path(lines[i]), ends[i:j]))
+            path = _walk(tomllib.loads(lines[i][:_equals_at(lines[i])] + "= 0"))  # its key, as ("a", "b")
+            out.append(_Statement("entry", lines[i:j], path, ends[i:j]))
             i = j
     return out
 
@@ -313,6 +306,39 @@ def _remove_section(statements: list[_Statement], start: int, end: int) -> None:
     elif start >= len(statements):
         while statements and statements[-1].blank:
             del statements[-1]
+
+
+def _change_keys(statements: list[_Statement], start: int, end: int, keys: dict, old_table: dict) -> None:
+    """Set and remove keys of the table whose statements are statements[start:end], its header
+    first: {key: value, or None to remove it}.  A key that has its value in `old_table` already
+    (the table as the file had it) keeps its line as it is."""
+    for k, v in keys.items():
+        at = next((i for i in range(start + 1, end)
+                   if statements[i].kind == "entry" and statements[i].path == (k,)), None)
+        if v is None:
+            if at is not None:
+                del statements[at]
+                end -= 1
+                if 0 < at < len(statements) and statements[at - 1].blank and statements[at].blank:
+                    del statements[at]  # no two blank lines where the key was
+                    end -= 1
+                while at == len(statements) and statements and statements[-1].blank:
+                    del statements[-1]  # nor one at the end of the file, where the last key was
+                    at -= 1
+                    end -= 1
+                while at == 0 and statements and statements[0].blank:
+                    del statements[0]  # nor at its top
+                    end -= 1
+        elif at is not None:
+            if not same(old_table.get(k), v):
+                _rewrite(statements[at], v)
+        else:
+            where = _last_entry(statements, start, end)
+            if where == 0:  # the first key of the top of the file: after its opening comments
+                while where < end and statements[where].kind == "other" and not statements[where].blank:
+                    where += 1
+            statements.insert(where, _Statement("entry", [f"{key(k)} = {value(v)}"], (k,)))
+            end += 1
 
 
 def _parsed(statements: list[_Statement]):
@@ -472,35 +498,8 @@ def edit(text: str, changes: dict, renames: dict | None = None) -> str:
             statements += [_Statement("entry", [f"{key(k)} = {value(v)}"], (k,)) for k, v in keys.items()
                            if v is not None]
             continue
-        start, end = found
         old_table = {} if any(path[:len(r)] == r for r in removed) else was(path) or {}
-        for k, v in keys.items():
-            at = next((i for i in range(start + 1, end) if statements[i].kind == "entry" and statements[i].path == (k,)),
-                      None)
-            if v is None:
-                if at is not None:
-                    del statements[at]
-                    end -= 1
-                    if 0 < at < len(statements) and statements[at - 1].blank and statements[at].blank:
-                        del statements[at]  # no two blank lines where the key was
-                        end -= 1
-                    while at == len(statements) and statements and statements[-1].blank:
-                        del statements[-1]  # nor one at the end of the file, where the last key was
-                        at -= 1
-                        end -= 1
-                    while at == 0 and statements and statements[0].blank:
-                        del statements[0]  # nor at its top
-                        end -= 1
-            elif at is not None:
-                if not same(old_table.get(k), v):
-                    _rewrite(statements[at], v)
-            else:
-                where = _last_entry(statements, start, end)
-                if where == 0:  # the first key of the top of the file: after its opening comments
-                    while where < end and statements[where].kind == "other" and not statements[where].blank:
-                        where += 1
-                statements.insert(where, _Statement("entry", [f"{key(k)} = {value(v)}"], (k,)))
-                end += 1
+        _change_keys(statements, *found, keys, old_table)
     out = [(line, end) for s in statements for line, end in zip(s.lines, s.ends, strict=True)]
     new = "".join(line + (end or newline) for line, end in out[:-1])
     if out:

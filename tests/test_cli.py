@@ -166,16 +166,8 @@ def test_gui_without_qt_says_how_to_get_it(capsys, monkeypatch):
         monkeypatch.setattr(service, "tool_environment", lambda prefix=None, kind=kind: kind)
         code, _, err = run(capsys, "gui")
         assert code == 1 and "insthub gui needs Qt" in err and fix in err
-    monkeypatch.setattr(service, "tool_environment", lambda prefix=None: "uv tool")
-    assert '/insthub[gui,mcp]"' in cli.qt_hint("x")                       # keeps the extras it had
-
-
-def test_the_qt_hint_adds_what_the_gui_extra_has(monkeypatch):
-    from insthub import service
-
-    for kind in ("pipx", None):  # (what the code boxes are coloured with too: Pygments)
-        monkeypatch.setattr(service, "tool_environment", lambda prefix=None, kind=kind: kind)
-        assert cli.qt_hint("x").endswith(" pyqtgraph PyQt6 pygments")
+        # the extras it had, or what the gui extra has (pygments: the colours of code)
+        assert err.endswith('[gui,mcp]"\n' if kind == "uv tool" else " pyqtgraph PyQt6 pygments\n")
 
 
 def test_pause_and_resume(server, capsys):

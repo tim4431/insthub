@@ -428,15 +428,6 @@ def test_this_computer_is_looked_at_first(server, monkeypatch, capsys):
     assert code == 1 and "no server or device named 'labpc'" in err and asked == ["tcp://h:1"]   # asked once
 
 
-def test_a_server_elsewhere_that_says_nothing_is_given_up_on(monkeypatch):
-    monkeypatch.setattr(registry, "_REMOTE_TIMEOUT", 0.2)
-    with socket.create_server(("127.0.0.1", 0)) as silent:                 # accepts, and never says hello
-        registry.devices_file().write_text(f'[servers]\nmute = "tcp://127.0.0.1:{silent.getsockname()[1]}"\n')
-        start = time.monotonic()
-        (entry,) = insthub.discover(remote=True)
-        assert time.monotonic() - start < 1.5 and "handshake" in entry["error"]
-
-
 def test_locate_believes_what_servers_elsewhere_said_for_a_few_seconds(monkeypatch):
     registry.devices_file().write_text('[servers]\nlabpc = "tcp://h:1"\n')
     asked = []

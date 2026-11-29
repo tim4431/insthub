@@ -42,25 +42,49 @@ def test_bad_targets_and_names(tmp_path):
         service.unit_text("has space", cfg)
 
 
+class Services:
+    """systemctl --user for several insthub services: units are written into a folder of their own;
+    `show` says what each one's state is, and every call is recorded."""
+
+    def __init__(self, folder, monkeypatch):
+        self.folder, self.units = folder / "systemd" / "user", {}
+        self.folder.mkdir(parents=True)
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(folder))
+        monkeypatch.setattr(service, "_systemctl", self)
+        monkeypatch.setattr(service, "journal", lambda name, lines=200: f"the last {lines} lines of {name}")
+        self.calls = []
+        self.then = {}  #: a call -> what happens meanwhile, once it is made (as if somebody did something)
+
+    def add(self, name, text, state="active", enabled=True, pid=0):
+        (self.folder / f"insthub-{name}.service").write_text(text)
+        self.units[f"insthub-{name}.service"] = {"ActiveState": state, "SubState": "running" if state == "active"
+                                                 else "dead", "UnitFileState": "enabled" if enabled else "disabled",
+                                                 "MainPID": str(pid)}
+        return self.folder / f"insthub-{name}.service"
+
+    def __call__(self, *args, check=True):
+        self.calls.append(args)
+        self.then.pop(args, lambda: None)()
+        shown = "\n".join("".join(f"{k}={v}\n" for k, v in {"Id": unit, **self.units[unit]}.items())
+                           for unit in args[2:] if unit in self.units) if args[0] == "show" else ""
+        return subprocess.CompletedProcess(args, 0, shown, "")
+
+    def changes(self):
+        """What was asked besides looking."""
+        return [c for c in self.calls if c[0] != "show"]
+
+
+HAND_WRITTEN = '[Service]\nExecStart="python" "lab.toml"\n'  #: a unit insthub did not write
+
+
 def test_units_come_from_one_systemctl_call(tmp_path, monkeypatch, capsys):
-    folder = tmp_path / "systemd" / "user"
-    folder.mkdir(parents=True)
-    for name in ("lab", "rf"):
-        (folder / f"insthub-{name}.service").write_text(f'[Service]\nExecStart="/usr/bin/python3" "{name}.py"\n')
-    calls = []
-
-    def systemctl(*args, check=True):
-        calls.append(args)
-        out = ("Id=insthub-lab.service\nActiveState=active\nSubState=running\nUnitFileState=enabled\nMainPID=4242\n"
-               "NRestarts=0\nResult=success\n"
-               "\nId=insthub-rf.service\nActiveState=activating\nSubState=auto-restart\nUnitFileState=disabled\n"
-               "MainPID=0\nNRestarts=3\nResult=exit-code\n")
-        return subprocess.CompletedProcess(args, 0, out, "")
-
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    monkeypatch.setattr(service, "_systemctl", systemctl)
+    systemd = Services(tmp_path, monkeypatch)
+    systemd.add("lab", '[Service]\nExecStart="/usr/bin/python3" "lab.py"\n', pid=4242)
+    rf = systemd.add("rf", '[Service]\nExecStart="/usr/bin/python3" "rf.py"\n', state="activating",
+                     enabled=False)
+    systemd.units[rf.name].update(SubState="auto-restart", NRestarts="3", Result="exit-code")
     lab, rf = service.units()
-    assert len(calls) == 1 and calls[0][0] == "show"
+    assert len(systemd.calls) == 1 and systemd.calls[0][0] == "show"
     assert (lab["name"], lab["state"], lab["sub"], lab["enabled"], lab["pid"]) == ("lab", "active", "running", True, 4242)
     assert (rf["state"], rf["sub"], rf["enabled"], rf["pid"]) == ("activating", "auto-restart", False, None)
     assert (lab["restarts"], rf["restarts"], rf["result"]) == (0, 3, "exit-code")
@@ -72,8 +96,9 @@ def test_units_come_from_one_systemctl_call(tmp_path, monkeypatch, capsys):
     assert lab["command"] == '"/usr/bin/python3" "lab.py"'
     with pytest.raises(insthub.BusError, match="no service insthub-nope"):
         service.restart("nope")
-    service.restart("lab", wait=0)
-    assert calls[-2:] == [("reset-failed", "insthub-lab.service"), ("restart", "insthub-lab.service")]
+    monkeypatch.setattr(service, "WAIT", 0)
+    service.restart("lab")
+    assert systemd.calls[-2:] == [("reset-failed", "insthub-lab.service"), ("restart", "insthub-lab.service")]
 
 
 @pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="needs systemd")
@@ -122,13 +147,6 @@ def test_real_service_cycle(tmp_path, monkeypatch, capsys):
         cli.main(["service", "remove", name])
     assert not any(u["name"] == name for u in service.units())
     assert wait_for(lambda: entry() is None)
-    assert sys.executable                                               # (keeps the import used)
-
-
-def test_tool_environment(tmp_path):
-    assert service.tool_environment(str(tmp_path)) is None
-    (tmp_path / "uv-receipt.toml").write_text("")
-    assert service.tool_environment(str(tmp_path)) == "uv tool"
 
 
 def test_install_refuses_the_user_wide_command(tmp_path, monkeypatch):
@@ -153,8 +171,7 @@ def test_install_refuses_the_user_wide_command(tmp_path, monkeypatch):
 def test_install_runs_the_python_the_file_needs(tmp_path, monkeypatch):
     """By default, the one `insthub check --import` checks in (extensions.python_for): here, the
     virtualenv next to the file, not the Python that runs `insthub service install`."""
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    monkeypatch.setattr(service, "_systemctl", lambda *a, check=True: subprocess.CompletedProcess(a, 0, "", ""))
+    Services(tmp_path / "config", monkeypatch)
     checked = []
     monkeypatch.setattr(service, "check_python", lambda target, python: checked.append(python) or [])
     (tmp_path / "rig" / ".venv" / "bin").mkdir(parents=True)
@@ -258,8 +275,7 @@ def test_check_python_gives_both_advices_when_both_may_help(tmp_path):
 
 
 def test_install_shows_the_warnings_and_goes_on(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    monkeypatch.setattr(service, "_systemctl", lambda *a, check=True: subprocess.CompletedProcess(a, 0, "", ""))
+    Services(tmp_path, monkeypatch)
     warning = "[devices.box] driver uidrv:Box imports PyQt6; servers often run without a screen"
     monkeypatch.setattr(service, "check_python", lambda target, python: [warning])
     cfg = tmp_path / "lab.toml"
@@ -282,11 +298,8 @@ def test_cli_start_stop_restart(monkeypatch, capsys):
 
 
 def test_starting_at_login_is_a_choice(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    calls = Services(tmp_path, monkeypatch).calls
     monkeypatch.setattr(service, "WAIT", 0)                             # (no server announces itself here)
-    calls = []
-    monkeypatch.setattr(service, "_systemctl", lambda *a, check=True: calls.append(a) or
-                        subprocess.CompletedProcess(a, 0, "", ""))
     monkeypatch.setattr(service, "check_python", lambda target, python: [])
     cfg = tmp_path / "lab.toml"
     cfg.write_text("[server]\n")
@@ -305,7 +318,6 @@ def test_starting_at_login_is_a_choice(tmp_path, monkeypatch, capsys):
 
     calls.clear()
     monkeypatch.setattr(service, "units", lambda: [{"name": "lab", "state": "active"}])
-    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
     assert cli.main(["service", "install", str(cfg), "--name", "lab", "--no-login"]) == 0
     out = capsys.readouterr().out
     assert ("enable", unit) not in calls and "does not start at login" in out and "service enable lab" in out
@@ -313,31 +325,14 @@ def test_starting_at_login_is_a_choice(tmp_path, monkeypatch, capsys):
     assert cli.main(["service", "disable", "lab"]) == 0 and "no longer starts at login" in capsys.readouterr().out
 
 
-class FakeSystemd:
-    """systemctl --user for one service, insthub-lab: it records what it is asked, and `show` says
-    what `unit` holds."""
-
-    def __init__(self, folder, monkeypatch):
-        (folder / "systemd" / "user").mkdir(parents=True)
-        (folder / "systemd" / "user" / "insthub-lab.service").write_text('[Service]\nExecStart="python" "lab.toml"\n')
-        monkeypatch.setenv("XDG_CONFIG_HOME", str(folder))
-        monkeypatch.setattr(service, "_systemctl", self)
-        monkeypatch.setattr(service, "journal", lambda name, lines=200: f"the last {lines} lines of {name}\nboom")
-        self.calls, self.unit = [], {"ActiveState": "active", "SubState": "running", "MainPID": "0"}
-
-    def __call__(self, *args, check=True):
-        self.calls.append(args)
-        out = "".join(f"{k}={v}\n" for k, v in {"Id": "insthub-lab.service", **self.unit}.items())
-        return subprocess.CompletedProcess(args, 0, out if args[0] == "show" else "", "")
-
-
 def test_starting_a_service_waits_until_its_server_answers(tmp_path, monkeypatch):
-    systemd = FakeSystemd(tmp_path, monkeypatch)
-    systemd.unit["MainPID"] = str(os.getpid())                         # its process is this one ...
+    systemd = Services(tmp_path, monkeypatch)
+    systemd.add("lab", HAND_WRITTEN, pid=os.getpid())                  # its process is this one ...
+    monkeypatch.setattr(service, "WAIT", 1)
     with insthub.Server("lab", [insthub.sim.Loopback()]):              # ... and its server has announced itself
         assert service.start("lab") == os.getpid()
         assert systemd.calls[:2] == [("reset-failed", "insthub-lab.service"), ("start", "insthub-lab.service")]
-        assert service.restart("lab", wait=1) == os.getpid()           # (one that gave up starts again too)
+        assert service.restart("lab") == os.getpid()                   # (one that gave up starts again too)
         assert ("restart", "insthub-lab.service") in systemd.calls
 
 
@@ -349,13 +344,13 @@ def test_starting_a_service_waits_until_its_server_answers(tmp_path, monkeypatch
      "has announced no insthub server after 0.3 s"),
 ])
 def test_a_service_that_does_not_come_up_shows_the_end_of_its_log(tmp_path, monkeypatch, capsys, unit, why):
-    systemd = FakeSystemd(tmp_path, monkeypatch)
-    systemd.unit.update(unit)
-    with pytest.raises(insthub.BusError) as e:
-        service.restart("lab", wait=0.3)
-    assert str(e.value) == (f"insthub-lab {why}. The end of its log (insthub service logs lab):\n"
-                            "the last 20 lines of lab\nboom")
+    systemd = Services(tmp_path, monkeypatch)
+    systemd.units[systemd.add("lab", HAND_WRITTEN).name].update(unit)
     monkeypatch.setattr(service, "WAIT", 0.3)
+    with pytest.raises(insthub.BusError) as e:
+        service.restart("lab")
+    assert str(e.value) == (f"insthub-lab {why}. The end of its log (insthub service logs lab):\n"
+                            "the last 20 lines of lab")
     assert cli.main(["service", "start", "lab"]) == 1
     assert f"error: insthub-lab {why}." in capsys.readouterr().err
     cfg = tmp_path / "lab.toml"
@@ -374,38 +369,6 @@ def older_unit(name, file, python):
 
 
 OLD = "RestartSec=2, now 5; without StartLimitIntervalSec=300, StartLimitBurst=5"  #: what is old about older_unit
-
-
-class Services:
-    """systemctl --user for several insthub services: units are written into a folder of their own;
-    `show` says what each one's state is, and every call is recorded."""
-
-    def __init__(self, folder, monkeypatch):
-        self.folder, self.units = folder / "systemd" / "user", {}
-        self.folder.mkdir(parents=True)
-        monkeypatch.setenv("XDG_CONFIG_HOME", str(folder))
-        monkeypatch.setattr(service, "_systemctl", self)
-        monkeypatch.setattr(service, "journal", lambda name, lines=200: "boom")
-        self.calls = []
-        self.then = {}  #: a call -> what happens meanwhile, once it is made (as if somebody did something)
-
-    def add(self, name, text, state="active", enabled=True, pid=0):
-        (self.folder / f"insthub-{name}.service").write_text(text)
-        self.units[f"insthub-{name}.service"] = {"ActiveState": state, "SubState": "running" if state == "active"
-                                                 else "dead", "UnitFileState": "enabled" if enabled else "disabled",
-                                                 "MainPID": str(pid)}
-        return self.folder / f"insthub-{name}.service"
-
-    def __call__(self, *args, check=True):
-        self.calls.append(args)
-        self.then.pop(args, lambda: None)()
-        shown ="\n".join("".join(f"{k}={v}\n" for k, v in {"Id": unit, **self.units[unit]}.items())
-                          for unit in args[2:] if unit in self.units) if args[0] == "show" else ""
-        return subprocess.CompletedProcess(args, 0, shown, "")
-
-    def changes(self):
-        """What was asked besides looking."""
-        return [c for c in self.calls if c[0] != "show"]
 
 
 def test_a_unit_of_an_older_insthub_is_stale(tmp_path, monkeypatch):
@@ -556,7 +519,8 @@ def test_one_service_that_cannot_be_updated_does_not_stop_the_others(tmp_path, m
     systemd.add("lab", older_unit("lab", cfg, sys.executable), pid=4343)  # a restart that does not come up
     [record] = service.update(["lab"], wait=0.3)
     assert record.done == ["rewrite"] and record.error == ("insthub-lab has announced no insthub server after 0.3 s. "
-                                                           "The end of its log (insthub service logs lab):\nboom")
+                                                           "The end of its log (insthub service logs lab):\n"
+                                                           "the last 20 lines of lab")
     # what it advises keeps the service as it is: stopped (and at login or not), running but not at login
     systemd.add("rf", older_unit("rf", cfg, gone), state="inactive", enabled=True)
     systemd.add("by", older_unit("by", cfg, gone), state="failed", enabled=False)

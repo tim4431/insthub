@@ -173,7 +173,8 @@ def _device(args):
 
 def _cmd_list(args) -> int:
     import insthub
-    from insthub.device import busy_with
+
+    from .device import busy_with
 
     servers = [insthub.connect(args.address).info()] if args.address else insthub.discover(remote=True)
     unread = [s for s in servers if s.get("error") and not s.get("address")]  # devices.toml cannot be read
@@ -213,7 +214,8 @@ def _listing(info: dict, address: str | None) -> dict:
     (extensions.outdated, judged only for a server of this computer, by its registry entry) and its
     devices in brief; else "error" (and "server" None for one on another computer)."""
     import insthub
-    from insthub.extensions import outdated
+
+    from .extensions import outdated
 
     s = {"server": info.get("server"), "pid": info.get("pid"), "remote": bool(info.get("remote")),
          "address": address or info.get("address"), "addresses": list(info.get("addresses") or ()),
@@ -1008,7 +1010,12 @@ def _cmd_check(args) -> int:
     return 0
 
 
-def main(argv=None) -> int:
+#: What --save does with what it writes (`insthub call` and `insthub run`).
+_SAVED_AS = "(bytes raw, an array as .npy; a dict, or a tuple of arrays, as .npz; else as text)"
+
+
+def _parser() -> argparse.ArgumentParser:
+    """The command line: each command's arguments, and its function as `fn`."""
     p = argparse.ArgumentParser(prog="insthub", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("-a", "--address", help="server address (tcp://host:port, ipc:///path); default: find by name")
     p.add_argument("-v", "--verbose", action="store_true", help="debug logging")
@@ -1036,8 +1043,7 @@ def main(argv=None) -> int:
     s.add_argument("device")
     s.add_argument("command")
     s.add_argument("params", nargs="*", help="positional values and key=value pairs")
-    s.add_argument("--save", metavar="FILE", help="write the result to a file (bytes raw, an array as .npy; a dict, "
-                                                  "or a tuple of arrays, as .npz; else as text)")
+    s.add_argument("--save", metavar="FILE", help=f"write the result to a file {_SAVED_AS}")
     s.set_defaults(fn=_cmd_call)
     s = sub.add_parser("get", help="read a property")
     s.add_argument("device")
@@ -1052,18 +1058,13 @@ def main(argv=None) -> int:
     s.add_argument("device")
     s.add_argument("stream", nargs="?")
     s.set_defaults(fn=_cmd_watch)
-    s = sub.add_parser("release", help="close the instrument session; the next command reopens it")
-    s.add_argument("device")
-    s.set_defaults(fn=_cmd_release)
-    s = sub.add_parser("reopen", help="open the instrument session now")
-    s.add_argument("device")
-    s.set_defaults(fn=_cmd_release)
-    s = sub.add_parser("pause", help="close the instrument session and refuse every command until resume")
-    s.add_argument("device")
-    s.set_defaults(fn=_cmd_release)
-    s = sub.add_parser("resume", help="end a pause (reconnecting if it was connected before)")
-    s.add_argument("device")
-    s.set_defaults(fn=_cmd_release)
+    for cmd, text in (("release", "close the instrument session; the next command reopens it"),
+                      ("reopen", "open the instrument session now"),
+                      ("pause", "close the instrument session and refuse every command until resume"),
+                      ("resume", "end a pause (reconnecting if it was connected before)")):
+        s = sub.add_parser(cmd, help=text)
+        s.add_argument("device")
+        s.set_defaults(fn=_cmd_release)
     s = sub.add_parser("view", help="live plots of a device's streams")
     s.add_argument("device")
     s.set_defaults(fn=_cmd_view)
@@ -1081,8 +1082,7 @@ def main(argv=None) -> int:
     s.add_argument("-y", "--yes", action="store_true", help="run it without asking when it uses what is marked "
                                                             "dangerous")
     s.add_argument("--timeout", type=float, metavar="S", help="stop it if it is still running after S seconds")
-    s.add_argument("--save", metavar="FILE", help="write what it returns to a file (bytes raw, an array as .npy; a "
-                                                  "dict, or a tuple of arrays, as .npz; else as text)")
+    s.add_argument("--save", metavar="FILE", help=f"write what it returns to a file {_SAVED_AS}")
     s.set_defaults(fn=_cmd_run)
     s = sub.add_parser("recipes", help="the recipes this computer knows of; with DEVICE, those that use it")
     s.add_argument("device", nargs="?")
@@ -1166,8 +1166,11 @@ def main(argv=None) -> int:
     a.add_argument("name")
     a.add_argument("-f", "--follow", action="store_true")
     a.add_argument("-n", "--lines", type=int, default=50)
+    return p
 
-    args = p.parse_args(argv)
+
+def main(argv=None) -> int:
+    args = _parser().parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     from .errors import BusError
