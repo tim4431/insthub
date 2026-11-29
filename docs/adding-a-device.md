@@ -330,9 +330,11 @@ the background, install it as a service:
 ~/Code/mydriver/.venv/bin/insthub service install lab.toml --no-login    # now, but not at login
 ```
 
-The service runs the Python that installed it. Before installing, it checks
-that this Python can load every driver of the file, and that every key fits
-its driver. A warning, such as a driver that imports Qt (a service has no
+The service runs the Python the file needs: that of its devices' extensions,
+else a virtualenv next to the file or its drivers, else the one that installed
+it ([which Python](running-servers.md#keeping-a-server-running)). Before
+installing, it checks that this Python can load every driver of the file, and
+that every key fits its driver. A warning, such as a driver that imports Qt (a service has no
 screen), is printed, and the install goes on. It then starts the service and
 waits until the server answers; if it does not, the install says so and
 prints the end of the service's log. A service is restarted if it crashes

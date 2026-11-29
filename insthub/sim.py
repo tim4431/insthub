@@ -1,5 +1,5 @@
 """Simulated instruments: for trying the bus, for tests and benchmarks, and as
-templates for real drivers.  `insthub sim` serves all three.
+templates for real drivers.  `insthub sim` serves these four, and a Loopback.
 
     SimScope     two channels of noisy sine; live traces on streams "ch1", "ch2"
     SimSynth     signal generator with properties
