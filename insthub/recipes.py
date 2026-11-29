@@ -1568,7 +1568,7 @@ def _encoded(text: str, old: bytes | None, name: str) -> bytes:
 
 # ---------------------------------------------------------------- the names of a tree (an editor's buffer)
 class Names:
-    """A tree of a recipes file (an editor's buffer, say: complete.py makes one of a buffer that is
+    """A tree of a recipes file (an editor's buffer, say: complete_python.py makes one of a buffer that is
     half typed) read as check() reads a file, for what its names are: `insthub`, the names
     insthub is imported as, and `device_funcs`, those insthub's device() is imported as; and in
     each function, or at the top level, which variables are a device.  `path`: the file it is,
