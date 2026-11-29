@@ -433,11 +433,7 @@ def toml(described):
         asked.append(driver)
         return SCOPE_ARGS if driver == "insthub.sim:SimScope" else ()
 
-    inner = complete.toml_source(TomlContext(drivers=DRIVERS, devices=described, args_of=args_of))
-
-    def src(text, pos, explicit=False):
-        return inner(text, pos, explicit)
-
+    src = complete.toml_source(TomlContext(drivers=DRIVERS, devices=described, args_of=args_of))
     src.asked = asked
     return src
 
@@ -594,7 +590,7 @@ def test_the_keys_of_one_device_as_the_new_server_dialog_has_them(described):
     assert at(devices, "[servers]\nlab = |") == ("", ['"tcp://"'])
 
 
-def test_toml_problems_are_where_tomllib_and_config_say(described):
+def test_toml_problems_are_where_tomllib_and_config_say():
     assert complete.toml_problems(FILE) == []
     assert complete.toml_problems("[x\n") == [Problem(1, 1, None, "Expected ']' at the end of a table declaration")]
     assert complete.toml_problems('a = "x\n') == [Problem(1, 5, None, "Illegal character '\\n'")]

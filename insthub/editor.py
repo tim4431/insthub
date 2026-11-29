@@ -936,7 +936,6 @@ class _FindField(QtWidgets.QLineEdit):
         super().__init__(bar)
         self.bar = bar
         self.setPlaceholderText("Find")
-        self.setClearButtonEnabled(False)
 
     def event(self, event) -> bool:
         if event.type() == QtCore.QEvent.Type.ShortcutOverride and (
@@ -1146,7 +1145,7 @@ class CodeEdit(_Completing, QtWidgets.QPlainTextEdit):
     setPlainText, toPlainText, textChanged (only for edits: recolouring does not emit it),
     extraSelections (only the mark layers in a read-only box), setExtraSelections (a layer of its
     own, kept when the editor redraws its marks), placeholderText, setReadOnly (the caller's lock,
-    with no reason; read_only_reason can be set beside it)."""
+    with no reason)."""
 
     dirtyChanged = Signal(bool)  #: the text was changed since it was loaded or saved (or is again as it was)
     saveRequested = Signal()  #: Ctrl+S
@@ -1245,10 +1244,6 @@ class CodeEdit(_Completing, QtWidgets.QPlainTextEdit):
         """Why it is read-only, said when something is typed in it ("": nothing said): the caller's
         reason (set_read_only), else what the text load_text was given cannot keep (unkeepable)."""
         return (self._lock_reason if self._locked else "") or self._unkeepable
-
-    @read_only_reason.setter
-    def read_only_reason(self, why: str) -> None:
-        self._lock_reason = why
 
     def set_read_only(self, why: str) -> None:
         """Make it read-only for a reason of the caller's (`why`, said when something is typed in it:

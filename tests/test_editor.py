@@ -431,7 +431,7 @@ def test_home_goes_to_the_first_character_then_to_the_start():
     assert box.textCursor().selectedText() == "x = 1"
 
 
-def test_a_read_only_box_changes_by_no_key(app):
+def test_a_read_only_box_changes_by_no_key():
     asked = []
     box = made("def f(x):\n    |return (x)\n", read_only=True, source=lambda *a: asked.append(a) or (0, MEMBERS))
     window = in_window(box)
@@ -461,7 +461,7 @@ def test_selections_set_from_outside_stay_when_the_cursor_moves():
     fmt = QtGui.QTextCharFormat()
     fmt.setBackground(QtGui.QColor("#ff0000"))
     mark.format = fmt
-    box.setExtraSelections([mark])  # (as forms.py marks the lines saving writes)
+    box.setExtraSelections([mark])  # (a caller's own layer)
     box.moveCursor(QtGui.QTextCursor.MoveOperation.Start)
     box.set_marks("diff", [0])
     assert [m.cursor.block().text() for m in box.extraSelections()] == ["a = 1", "b = 2"]
@@ -492,35 +492,26 @@ def test_typing_opens_the_popup_and_tab_takes_the_item_as_one_step():
     window.close()
 
 
-def test_enter_takes_the_item_or_starts_a_line_as_the_box_says():
-    box = made("x = |", source=members)
+def values(text, pos, explicit):
+    """A source: a value offered from what is typed (the default 1000 for 100)."""
+    m = re.search(r"\d+$", text[:pos])
+    return (m.start(), [Item("1000", "value")]) if m else None
+
+
+@pytest.mark.parametrize("language, options, before, typed, after", [
+    ("python", {}, "x = |", "synth.po", "x = synth.power|"),
+    ("python", {"accept_on_enter": False}, "x = |", "synth.po", "x = synth.po\n|"),
+    ("toml", {}, "points = |", "100", "points = 100\n|"),  # (in TOML Enter starts a line, by default)
+    ("toml", {"accept_on_enter": True}, "points = |", "100", "points = 1000|"),
+])
+def test_enter_takes_the_item_or_starts_a_line_as_the_box_says(language, options, before, typed, after):
+    box = made(before, language, source=members if language == "python" else values, **options)
     window = in_window(box)
-    type_text(box, "synth.po")
-    key(box, Qt.Key.Key_Return, text="\r")
-    assert shown(box) == "x = synth.power|"
-    window.close()
-    box = made("x = |", source=members, accept_on_enter=False)
-    window = in_window(box)
-    type_text(box, "synth.po")
+    type_text(box, typed)
     assert popup_open(box)
     key(box, Qt.Key.Key_Return, text="\r")
-    assert shown(box) == "x = synth.po\n|" and not popup_open(box)
+    assert shown(box) == after and not popup_open(box)
     window.close()
-
-
-def test_in_toml_enter_starts_a_line_unless_the_box_says_it_takes_the_item():
-    def values(text, pos, explicit):  # (a value offered from what is typed: the default 1000 for 100)
-        m = re.search(r"\d+$", text[:pos])
-        return (m.start(), [Item("1000", "value")]) if m else None
-
-    for options, after in (({}, "points = 100\n|"), ({"accept_on_enter": True}, "points = 1000|")):
-        box = made("points = |", "toml", source=values, **options)
-        window = in_window(box)
-        type_text(box, "100")
-        assert popup_open(box)
-        key(box, Qt.Key.Key_Return, text="\r")
-        assert shown(box) == after, options
-        window.close()
 
 
 def test_esc_closes_the_popup_and_not_the_window_s_page():
@@ -712,7 +703,7 @@ def test_the_checker_runs_after_the_typing_stops():
     assert waves[1].format.underlineColor() == QtGui.QColor(ui.STATUS["busy"])
     assert box._problem_lines == {1: "error", 2: "warning"} and box._problems_on(1) == "no such name"
     window = in_window(box)
-    rect = box.cursorRect(box.document().findBlockByNumber(1) and _cursor_at(box, len("x = 1\nab  b")))
+    rect = box.cursorRect(_cursor_at(box, len("x = 1\nab  b")))
     for target, point in ((box.viewport(), rect.center()), (box._gutter, QtCore.QPoint(5, rect.center().y()))):
         help_event = QtGui.QHelpEvent(QtCore.QEvent.Type.ToolTip, point, target.mapToGlobal(point))
         QtWidgets.QApplication.sendEvent(target, help_event)
@@ -933,9 +924,8 @@ def test_a_text_it_cannot_keep_is_read_only_whatever_the_caller_says():
     assert box.isReadOnly()
     box.setPlainText("x = 2")  # (no longer the text load_text was given)
     assert not box.isReadOnly() and box.read_only_reason == ""
-    box.setReadOnly(True)  # (QPlainTextEdit's way, with a reason set beside it, still works)
-    box.read_only_reason = "shown to read"
-    assert box.isReadOnly() and box.read_only_reason == "shown to read"
+    box.setReadOnly(True)  # (QPlainTextEdit's way still works, with no reason)
+    assert box.isReadOnly() and box.read_only_reason == ""
     box.setReadOnly(False)
     assert not box.isReadOnly() and not box.is_dirty()
 

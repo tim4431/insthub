@@ -1126,7 +1126,7 @@ class _Python:
             if _DEFINING.match(head):
                 return None  # naming a new function, class or alias
         if ws > floor and text[ws - 1] == ".":
-            return self.attribute(text, pos, ws, word, floor, buffer, line, explicit)
+            return self.attribute(text, ws, word, floor, buffer, line, explicit)
         if spot.stack and spot.stack[-1][0] == "(":
             found = self.in_call(text, pos, ws, word, spot, buffer, line, explicit)
             if found is not False:
@@ -1169,7 +1169,7 @@ class _Python:
         items = [Item(n, "module") for n in names if n.isidentifier() and (not n.startswith("_") or typed[:1] == "_")]
         return _offer(pos - len(typed), typed, items, explicit)
 
-    def attribute(self, text, pos, ws, word, floor, buffer, line, explicit):
+    def attribute(self, text, ws, word, floor, buffer, line, explicit):
         """After a "." (`synth.fr`)."""
         import ast
 
@@ -1646,7 +1646,7 @@ class _Toml:
             if fixed is not None:
                 return None
             m = re.fullmatch(r"\s*\[\[?\s*([^\]#\"']*)", before)
-            return None if m is None else self.headers(text, pos, m.group(1), lines, n, explicit)
+            return None if m is None else self.headers(pos, m.group(1), lines, n, explicit)
         if line.kind == "key" and line.value >= 0 and pos >= line.value:
             return self.value(text, pos, line.value, line.key, table, lines, explicit)
         m = re.fullmatch(r"\s*([A-Za-z0-9_.\-]*)", before)
@@ -1665,7 +1665,7 @@ class _Toml:
         name = self.device_name(table)
         return (self.ctx.devices.get(name) or {}) if name else {}
 
-    def present(self, table: tuple, lines: list, skip: int, text: str = "") -> set[str]:
+    def present(self, table: tuple, lines: list, skip: int, text: str) -> set[str]:
         """The keys a table has (as written: "kwargs.port" too, also for `kwargs = { port = 1 }`
         and a [...kwargs] table's port), but on line `skip`."""
         found = set()
@@ -1674,7 +1674,7 @@ class _Toml:
                 continue
             if line.kind == "key" and line.table == table and line.key:
                 found.update(".".join(line.key[:k]) for k in range(1, len(line.key) + 1))
-                if line.key == ("kwargs",) and line.value >= 0 and text:
+                if line.key == ("kwargs",) and line.value >= 0:
                     found.update(f"kwargs.{k}" for k in _inline_keys(text[line.value:line.end]))
             elif line.kind == "key" and line.table == (*table, "kwargs") and line.key:
                 found.add(f"kwargs.{line.key[0]}")
@@ -1692,7 +1692,7 @@ class _Toml:
                     return m.group(1) if m.group(1) is not None else m.group(2)
         return ""
 
-    def headers(self, text, pos, typed, lines, n, explicit):
+    def headers(self, pos, typed, lines, n, explicit):
         """After `[` on line `n`: the tables the file may have (not that line's own, half typed)."""
         from . import tomlfile
 
@@ -1754,7 +1754,7 @@ class _Toml:
                                        if name in config._RESERVED else doc, written=under))
         return items
 
-    def sub_keys(self, text, table, lines, present, skip: int = -1) -> list[Item]:
+    def sub_keys(self, text, table, lines, present, skip: int) -> list[Item]:
         """The keys of [devices.NAME.kwargs], .meta, .poll (line `skip` is the one typed)."""
         part = table[2]
         if part == "kwargs":
