@@ -86,8 +86,8 @@ Nothing here needs administrator rights. Two details:
   it is off.
 - **Which Python.** The service runs with the Python that the server file
   needs, by the rule that `insthub check --import` and the window follow
-  too: that of its devices' [extensions](guide.md#extensions) when they
-  agree on one, else a virtualenv's (`.venv`, `venv` or `env`) next to the
+  too. That is the Python of its devices' [extensions](guide.md#extensions)
+  when they agree on one, else a virtualenv's (`.venv`, `venv` or `env`) next to the
   file or next to a device's code, else the Python interpreter that ran
   `insthub service install`. `--python` names another. If a server needs
   the packages of a virtualenv that is not next to its files, install it
@@ -188,7 +188,7 @@ For each service, `update` does what is needed and nothing more:
   same server file and the same Python, never another one, and systemd
   reloads it. Whether it starts at login stays as it was. If that Python is
   gone (a virtualenv deleted, or made anew elsewhere), `update` says so and
-  leaves the service as it is: install it again with `--python`, as the
+  leaves the service as it is. Install it again with `--python`, as the
   command it prints says (that command keeps the service stopped, or not
   starting at login, if it was).
 - **Its unit is not checked** when insthub did not write it, when it was
@@ -327,19 +327,18 @@ name (see [AI agents](agents.md#setting-it-up)). `--editable` makes it run the
 code of your checkout, like the projects that installed insthub with `-e`.
 After a `git pull` every program runs the same version. Servers started
 before the pull still run the old one until they restart (`insthub list` and
-the window mark them: see [after changing code](#after-changing-code)); that
-works, since
-each server says which version it runs and what it supports, and skips
+the window mark them: see [after changing code](#after-changing-code)). That
+works, since each server says which version it runs and what it supports, and skips
 messages it does not know ([what travels on a
 connection](architecture.md#what-travels-on-a-connection)). An older server
-just describes its devices with less: no units or limits, nothing marked
+describes its devices with less: no units or limits, nothing marked
 dangerous or simulated, until it restarts. To remove it:
 `uv tool uninstall insthub`.
 
 Servers do not use it. A server needs its driver's packages, and those are
 in its project's environment, not in this one. That is why
 `insthub service install` takes the Python of the server's extensions, or of
-a virtualenv next to its file or its drivers, when there is one, and else
+a virtualenv next to its file or its drivers, when there is one. Else it
 refuses this command's Python and asks you to run the project's `insthub` or
 to pass `--python` (see
 [keeping a server running](#keeping-a-server-running)). Run `insthub serve`
