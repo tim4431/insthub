@@ -17,7 +17,7 @@ Lab instruments share three awkward properties.
 1. **One owner at a time.** A serial port, a GPIB address or an instrument's
    LAN port is a single conversation. If two programs talk on it at once, their
    commands interleave and each reads the other's reply. Some instruments
-   simply refuse a second connection.
+   refuse a second connection.
 2. **They are slow.** A query takes milliseconds, a sweep takes seconds. A
    program that waits for each instrument in turn spends most of its time
    waiting.
@@ -164,7 +164,7 @@ Two more details:
 
 - **A device never waits for a subscriber.** A frozen window or a slow network
   link cannot slow down the instrument or the other clients.
-- **Publishing to nobody costs almost nothing** (less than a microsecond). A device
+- **Publishing to nobody costs almost nothing** (about a microsecond). A device
   can also ask `self.subscribers("ch1")` and skip an expensive readout that
   nobody is watching.
 
@@ -193,7 +193,7 @@ the one tool for it, `call_dangerous` (see [agents](agents.md#dangerous-commands
 
 Every one of these keys is optional, and only there when it says something.
 A client older than them ignores them, and a newer client reading an older
-server simply finds none.
+server finds none.
 
 ## Where the programs are, and how they reach each other
 
@@ -244,7 +244,7 @@ file when it starts, again when a device is added, and again within about a
 second when its process has loaded more modules (a helper that a driver
 imports inside a command), so that `code` lists them too.
 
-`insthub.device("synth")` looks, in this order:
+`insthub.device("synth")` asks `registry.locate`, which looks in this order:
 
 1. at servers inside the same program,
 2. through the `.json` files of that folder, for a server that lists `synth`,
@@ -254,7 +254,7 @@ imports inside a command), so that `code` lists them too.
    devices they have (each gets about a second to answer, on a connection
    closed at once, and the answers are kept for a few seconds). A server that
    two addresses reach, or a server of this computer named by its network
-   address, is one server: it is recognised by its name, pid and start time,
+   address, is one server. It is recognised by its name, pid and start time,
    not by its addresses, since a server elsewhere may announce the very
    addresses of one here (`tcp://127.0.0.1` and the same port). One
    function, `registry.remote_addresses()`, lists those servers, for this
@@ -356,8 +356,8 @@ survive the trip as what they were. The exact list is in the
 
 A connection starts with the bytes `INSTHUB1` from both sides, then the
 server's *hello*: its name, process id, devices, the protocol number, the
-insthub version it runs and its *features*, a list of what it can do beyond
-the first version of the protocol (`"pause"`, `"meta"`, `"dangerous"`, `"logs"`). A
+insthub version it runs and its *features*. The features list what it can do
+beyond the first version of the protocol (`"pause"`, `"meta"`, `"dangerous"`, `"logs"`). A
 lab runs several insthub versions at once (servers started before a `git
 pull`, other computers), so:
 
@@ -398,7 +398,7 @@ flowchart TB
     controls["<b>controls.py</b><br/>a device's settings and commands<br/>(panels embed them too)"]
     forms["<b>forms.py</b><br/>the dialogs that set things up"]
     inventory["<b>inventory.py</b><br/>what is known of servers and devices,<br/>and how it is asked (no Qt)"]
-    editor["<b>editor.py</b><br/>code in colour, with completions<br/>(what they offer: complete.py, no Qt)"]
+    editor["<b>editor.py</b><br/>code in colour, with completions<br/>(what they offer: complete.py,<br/>complete_python.py, complete_toml.py; no Qt)"]
     widgets["<b>widgets.py</b><br/>colours, icons, tiles<br/>(knows nothing of insthub)"]
     manager --> pages
     manager --> forms
@@ -460,29 +460,32 @@ sequenceDiagram
   on a worker thread (it asks systemd about services). The window imports no
   extension's code; the server it starts does, in the extension's Python.
 - **Open** on a device's page starts a UI of the device's extension
-  (`extensions.launch`) as a program of its own, with the extension's Python:
-  an app, or a panel that `insthub panel` puts in a window (one button, or
-  one with a menu of them when there are several). Which UIs a server's
-  devices have is found out on a worker thread, for all of them at once
-  (`extensions.server_uis`, from the folders in its server's `.json` file
-  when the server runs here), after a probe or when the page opens, at most
-  every 30 seconds unless the devices or their extensions change.
+  (`extensions.launch`) as a program of its own, with the extension's Python.
+  The UI is an app, or a panel that `insthub panel` puts in a window. The page
+  shows one Open button, or one with a menu of the UIs when there are several. A
+  worker thread finds out which UIs a server's devices have, for all of them
+  at once (`extensions.server_uis`, from the folders in its server's `.json`
+  file when the server runs here). It looks after a probe or when the page
+  opens, at most every 30 seconds unless the devices or their extensions
+  change.
 - **Out of date**: with each probe of a server on this computer, the worker
-  thread also compares the files in the server's `.json` file with the disk,
-  and the versions its devices state with their manifests, where a manifest
-  changed since the server started (`extensions.outdated`, the rule `insthub
-  list` follows too). A server that
+  thread also compares the files in the server's `.json` file with the disk.
+  It compares the versions its devices state with their manifests too, where
+  a manifest changed since the server started (`extensions.outdated`, the
+  rule `insthub list` follows too). A server that
   runs older code than its folders hold gets an OUT OF DATE mark on its card
   and above its devices, and its page says what changed and how to restart
   it. **Update** on its page or card, and **Update all** on the Servers
-  page, bring servers up to date: a service through `service.update` on a
-  worker thread (the same function as `insthub service update`, which also
-  writes anew a unit an older insthub wrote), a server the window started by
-  restarting it. With each scan, the worker also asks whether the window's
-  own insthub code changed since it started (`extensions.outdated_here`).
+  page, bring servers up to date. A service is updated through
+  `service.update` on a worker thread (the same function as `insthub service
+  update`, which also writes anew a unit an older insthub wrote). A server
+  the window started is restarted. With each scan, the worker also asks
+  whether the window's own insthub code changed since it started
+  (`extensions.outdated_here`).
 - **Code and config files** are shown in colour and changed in the window
   (`editor.py`). What a box offers as you type comes from the `describe()`
-  that each probe brought back (`complete.py`), so typing asks no server.
+  that each probe brought back (`complete.py`, `complete_python.py`,
+  `complete_toml.py`), so typing asks no server.
   A file shown is looked at about once a second, by its modification time
   and size: a change made elsewhere is shown, but never over edits not
   saved, and a save writes only over the version that was read.
@@ -509,8 +512,8 @@ It would be one more thing to start first and one more thing to fail. Without
 it, each server works alone, and finding one is a matter of reading a file.
 
 **Why not HTTP and JSON, which any language can speak?**
-JSON has no way to carry an array except as text, which makes large data slow,
-and HTTP has no natural way for the server to send data without being asked,
+JSON has no way to carry an array except as text, which makes large data slow.
+HTTP has no natural way for the server to send data without being asked,
 which streams need. The cost is that clients exist only for Python so far.
 
 **Why MessagePack and not Python's `pickle`?**
