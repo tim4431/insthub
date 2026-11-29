@@ -10,97 +10,63 @@
 </p>
 
 <p align="center">
+  <a href="#the-idea">The idea</a> ·
   <a href="#install">Install</a> ·
   <a href="#try-it-without-hardware">Try it</a> ·
-  <a href="#put-your-instrument-on-it">Your instrument</a> ·
+  <a href="#your-driver-as-it-is">Your driver</a> ·
+  <a href="#services-and-the-command-line">Services</a> ·
+  <a href="#several-computers">Several computers</a> ·
   <a href="#the-window">The window</a> ·
   <a href="#ai-agents">AI agents</a> ·
   <a href="#documentation">Documentation</a>
 </p>
 
+<!-- docs/images/screenshots.py takes ui-demo.png from the window itself; run it again after you change the window. -->
+<img src="docs/images/ui-demo.png" width="100%"
+     alt="The insthub window on a lab PC: its instruments, grouped by the server that holds each, with whether each is connected and a preview of its last trace">
+
 An oscilloscope, a signal generator or a camera can talk to only one program at
 a time. With insthub, one small program, a **server**, holds the connection to
 each instrument, and every other program asks it. Your experiment script, a
 notebook, a live plot and an AI agent can then all use the same instrument at
-once.
+once, and their commands never get mixed up on the way. Servers run in the
+background as services, starting at login and restarting after a crash, so
+the instruments are ready whenever a program, or an AI agent, asks.
 
-```mermaid
-flowchart LR
-    subgraph yours["Your programs, as many as you like"]
-        script["experiment script"]
-        notebook["notebook"]
-        gui["insthub gui"]
-        agent["AI agent"]
-    end
-    subgraph server["A server: one small program per computer or rig"]
-        scope["scope<br/>device"]
-        synth["synth<br/>device"]
-    end
-    script <--> server
-    notebook <--> server
-    gui <--> server
-    agent <--> server
-    scope --> osc(["oscilloscope"])
-    synth --> gen(["signal generator"])
-```
+## The idea
 
-## What you get
+A serial port, a GPIB address or an instrument's network port is a single
+conversation. If two programs talk on it at once, their commands get mixed up
+and each reads the other's reply. Some instruments refuse a second connection
+outright, and some get stuck until they are reset.
 
-- **A remote instrument reads like its local driver.** `scope.measure("VPP")`
-  and `synth.frequency = 2500` work from any program. Errors arrive as the
-  exceptions the driver raised.
-- **Your drivers stay as they are.** An existing driver class goes on the bus
-  with one line of Python or four lines of config.
-- **Live data.** A device can publish traces, images and readings as they
-  come. A display always gets the newest one; a recorder can get all of them.
-- **No waiting unless you want to.** Every call can also return at once and
-  deliver its result later, so one script can drive several instruments at
-  the same time.
-- **Fast.** A call between two programs takes about 12 microseconds, and
-  arrays move at about 10 GB/s, sent straight from memory.
-- **Nothing else to run.** There is no central service. Each server stands
-  alone, and insthub knows nothing about any particular instrument.
-- **A window for all of it.** `insthub gui` shows every instrument as a tile
-  with a live preview, and sets up new servers for you.
-- **Devices say what they take.** A setting can carry its unit, limits and
-  choices, and a command can be marked dangerous. The window then shows a
-  spin box with the unit or a list, and asks before anything dangerous;
-  agents read the units and need a tool of their own for what is dangerous.
-  A simulator says so, and is marked SIM everywhere.
-- **Extensions.** An instrument's project offers its devices, and its own
-  windows for them, with one small file, `insthub-extension.toml`. `insthub
-  ext add` it, and the window's New server lists its devices, ready to run in
-  the project's own Python; a device's page then has a button for each of its
-  windows (`insthub open DEVICE` does the same). Such a window can show the
-  same settings and commands as the device's page, ready-made. `insthub
-  check` says what is wrong with one, and
-  [`examples/extension`](examples/extension) is a complete one to copy, which
-  runs without hardware.
-- **Looked after.** `insthub logs SERVER` shows what any server logged, from
-  any computer. A service waits until its server answers, shows why it did
-  not, and stops restarting one that cannot start. After you edit a driver or
-  update insthub, `insthub list` and the window say which servers still run
-  the old code and need a restart. `insthub.states()` saves what every
-  instrument was set to, next to your data.
-- **Updated in one step.** `insthub service update` restarts the services
-  that run older code and writes anew the units an older insthub wrote, with
-  the same Python, never starting one that is stopped; `--check` tells a
-  script whether anything needs doing, and `--json` says it as data. In the
-  window it is **Update** on a server, or **Update all**. The window and an
-  agent's `insthub mcp` say when they run older code themselves.
-- **Recipes.** Keep the snippets you run again and again (a square wave on
-  the Red Pitaya, arm it and wait for a trigger, a comb across two
-  instruments) as Python functions in a folder, and run them by name: from
-  the window, with `insthub run square freq=2e3`, or by asking an agent. Each
-  of these checks the recipe against its devices first, so a missing device or
-  a misspelled command stops it before anything runs; something marked
-  dangerous asks first, and agents cannot run it. The recipe then runs in a
-  program of its own, with Stop. In a script, `recipes.run("square")` runs it
-  in the script's own program, with no check and no question, as calling the
-  function would.
-- **AI agents, in plain sight.** Claude Code or any agent that speaks MCP can
-  read your instruments' documentation and use them, and the window shows
-  when one does.
+So insthub gives each instrument **one owner**: a server, on a computer that
+reaches the instrument (over USB, GPIB or the network), opens it once and
+keeps it open. Every other program asks the server.
+
+<img src="docs/images/how-it-works.svg" width="100%"
+     alt="An AI agent in Claude Code and an experiment script use a signal generator and an oscilloscope, joined by an SMA cable, at the same time. A lab PC runs two insthub services, one per instrument: requests go out to each instrument and data comes back. A live viewer under the PC shows the scope's trace.">
+
+Each server takes the programs' requests in turn, so its instrument gets one
+at a time, and it reads each new trace once and shares it with every program
+watching. One computer can run several servers, each in the Python its
+drivers need. Every instrument has a line of its own, so a scope that waits five seconds for
+a trigger does not hold up the generator. Your driver runs on one thread and
+needs no locks. If it raises an error, the program that made the call gets
+the same exception; if the instrument stops answering, the server opens it
+again on the next call. A program that crashes takes only itself down: the
+server drops its connection, and the instrument and the other programs carry
+on.
+
+**What insthub does not decide for you.** Each call is carried out whole,
+but a sequence of calls is not reserved: if your script sets a frequency and
+then measures, another program's call can land in between. When steps must
+not be split, write them as one command of the device; a command runs as one
+unit on the device's thread. To work on an instrument by hand, **Pause** it,
+and every program is refused until you resume it.
+
+[How insthub works](docs/architecture.md) explains all of this in detail: what
+happens during a call and a stream, and what happens when things break.
 
 ## Install
 
@@ -125,7 +91,6 @@ uv tool install --editable "/path/to/insthub[gui,mcp]"
 
 A server that shows a window of its own (see `examples/04_server_with_gui.py`)
 needs the `gui` extra in its environment too.
-
 [The insthub command for yourself](docs/running-servers.md#the-insthub-command-for-yourself)
 explains why there are two installs.
 
@@ -136,7 +101,7 @@ insthub sim                          # terminal 1: a simulated scope, generator,
 insthub gui                          # terminal 2: every device as a tile
 ```
 
-The command line works on the same instruments:
+The command line works on the same instruments, at the same time:
 
 ```bash
 insthub list                         # what is running
@@ -148,26 +113,105 @@ python examples/03_experiment.py    # a script that uses several at once
 insthub run examples/sim_recipes.py:cw mhz=2500    # a recipe: the synth's output on at 2500 MHz
 ```
 
-## Put your instrument on it
+## Your driver, as it is
 
-**With your existing driver**, in a config file `lab.toml`:
+You do not rewrite your driver for insthub. Say you have this one, which
+knows nothing about insthub:
 
-```toml
-[devices.psu]                       # the device is called "psu"
-driver = "mydriver:PowerSupply"     # your driver class, as it is
-path = "~/Code/mydriver"            # where its module is
-port = "/dev/ttyUSB0"               # passed to its constructor
+```python
+# ~/Code/mydriver/mydriver.py
+import pyvisa
+
+class PowerSupply:
+    """A bench power supply, over VISA."""
+
+    def __init__(self, address):
+        self.inst = pyvisa.ResourceManager().open_resource(address)
+
+    def set_voltage(self, volts: float):
+        """Set the output voltage, in volts."""
+        self.inst.write(f"VOLT {volts}")
+
+    def output(self, on: bool):
+        """Switch the output on or off."""
+        self.inst.write(f"OUTP {'ON' if on else 'OFF'}")
+
+    def measure_current(self) -> float:
+        """The output current, in amps."""
+        return float(self.inst.query("MEAS:CURR?"))
+
+    def close(self):
+        self.inst.close()
 ```
 
-Start it with `insthub serve lab.toml`. You do not even have to write the
-file: in `insthub gui`, **Add → New server...** writes it for you, reading the
-arguments your driver takes from its source, and **⋯ → Edit lab.toml...**
-changes it later, keeping your comments. **⋯ → Open lab.toml as text** edits
-all of it in the window, in colour, with insthub's keys and your driver's
-arguments offered as you type. [Adding an instrument](docs/adding-a-device.md)
-walks through it step by step, with every key of the file.
+Describe it in a config file, `lab.toml`. Four lines are enough; the rest is
+optional:
 
-**Or as a device of its own**, in one file:
+```toml
+[devices.psu]                                # the name every program will use
+driver = "mydriver:PowerSupply"              # your class, unchanged
+path = "~/Code/mydriver"                     # the folder of mydriver.py
+address = "TCPIP::192.168.1.30::INSTR"       # passed to PowerSupply(address=...)
+
+# optional
+meta = { "set_voltage.volts" = { unit = "V", min = 0, max = 30 } }   # shown in the window, read by agents
+dangerous = ["output"]                       # the window asks first; agents need a separate tool
+poll = { measure_current = 1.0 }             # read every second, so it gets a live plot
+link_errors = ["pyvisa.errors:VisaIOError"]  # these mean the link broke: open it again
+```
+
+Check it, try it, then keep it running as a service:
+
+```bash
+insthub check lab.toml --import      # misspelled keys, missing arguments: before anything runs
+insthub serve lab.toml               # try it in this terminal (Ctrl-C stops it)
+insthub service install lab.toml     # then for good: starts at login, restarts after a crash
+```
+
+Now every program reaches the supply by name, and it reads like the driver
+did:
+
+```python
+import insthub
+
+psu = insthub.device("psu")
+psu.set_voltage(5)
+psu.output(True)
+print(psu.measure_current())
+```
+
+Every public method of the class became a command, with its docstring, and
+after a link error the driver object is made again. You do not even have to
+write the file: in `insthub gui`, **Add → New server...** writes it, reading
+the arguments your driver takes from its source, and **Add → Keep a server
+running...** installs the service. [Adding an instrument](docs/adding-a-device.md)
+explains every key, and [running servers](docs/running-servers.md) the services.
+
+**Or let an AI agent do it.** Paste this into Claude Code, or another coding
+agent, in your driver's folder:
+
+```text
+Make my instrument driver usable through insthub (https://github.com/tim4431/insthub),
+without changing the driver itself.
+
+1. Read https://github.com/tim4431/insthub/blob/main/docs/adding-a-device.md, then my
+   driver: <the driver file>.
+2. Write lab.toml next to it, with one [devices.NAME] table: driver = "module:Class",
+   path, and the constructor's arguments. Ask me for any address or port you cannot find.
+3. Add what the docstrings and the instrument's manual say:
+   - meta: units, limits and choices of properties and of command parameters
+   - dangerous: commands and settable properties that can harm the instrument, the
+     sample or a person (outputs, high voltage, lasers, motion)
+   - link_errors: the exceptions its communication library raises when the link breaks
+   - exclude: low-level methods nobody should call directly, such as a raw write or query
+4. Run `insthub check lab.toml --import` and fix everything it reports.
+5. Start `insthub serve lab.toml` in the background, then try it with
+   `insthub info NAME` and one read-only `insthub call`. Run nothing marked dangerous.
+6. Tell me what you exposed, what you marked dangerous, and why.
+```
+
+**Or write a device of its own**, when there is no driver yet, or you want
+live data:
 
 ```python
 import insthub
@@ -188,52 +232,89 @@ class Thermometer(insthub.Device):
 insthub.serve(Thermometer("thermo"))
 ```
 
-**Then, from any other program** on the same computer:
-
 ```python
-import insthub
+import insthub                               # from any other program
 
-thermo = insthub.device("thermo")             # found by name
-print(thermo.read())                         # ask and wait
+thermo = insthub.device("thermo")
 future = thermo.read.future()                # ask, and collect the answer later
 for frame in thermo.subscribe("temperature"):
     print(frame.data)                        # arrives by itself, once a second
 ```
 
-To keep a server running in the background, starting at every login, use
-`insthub service install lab.toml`, or **Add → Keep a server running...** in
-the window. See [running servers](docs/running-servers.md).
+## Services and the command line
+
+<img src="docs/images/services.svg" width="100%"
+     alt="insthub service install turns a server's config file into a background service that starts at login and restarts after a crash; the insthub command then operates the instruments from any terminal.">
+
+`insthub service install` turns a server's config file into a background
+service. It starts when you log in, restarts 5 seconds after a crash (but
+gives up after 5 starts in 5 minutes, instead of restarting all day), and
+keeps its log. After you change a driver, `insthub service update` restarts
+the services that run older code.
+
+From then on, any terminal can use the instruments:
+
+```bash
+insthub list                       # every server and device, and whether it is connected
+insthub info rigol                 # its commands and properties, with units and docstrings
+insthub call rigol measure VPP     # run a command
+insthub watch rigol ch1            # its live trace, as text (insthub view rigol: as a plot)
+insthub pause rigol                # hands off for every program, until insthub resume rigol
+insthub logs scopes                # what the server logged, from any computer
+```
+
+[Running servers](docs/running-servers.md) explains the services, and
+`insthub --help` lists every command.
+
+## Several computers
+
+Each computer runs a server for the instruments plugged into it. To let other
+computers reach a server, give it a port in its config file:
+
+```toml
+[server]
+tcp = "0.0.0.0:8765"
+```
+
+On the computers that use it, list each server once, in
+`~/.config/insthub/devices.toml`:
+
+```toml
+[servers]
+optics = "tcp://10.0.0.21:8765"
+rf = "tcp://10.0.0.22:8765"
+```
+
+From then on, `insthub.device("synth")` finds the synth wherever it is:
+insthub asks the listed servers which devices they have. Programs on a
+server's own computer need no list at all, and one `devices.toml` can serve
+the whole lab. The window, `insthub list` and AI agents show the listed
+servers too, and say which ones do not answer.
+
+There is no password and no encryption, so open a port only on a network you
+trust. More in
+[reaching a server from another computer](docs/running-servers.md#reaching-a-server-from-another-computer).
 
 ## The window
 
 `insthub gui` shows the instruments of this computer, and of other computers
-you list:
+you list. Click a device to read and set its properties, run its commands,
+open live plots, see who is watching it, or pause it while you use it by hand.
 
-- **Devices**: every instrument as a tile. Each tile says whether the
-  instrument is connected (and if not, why), shows a live preview of its
-  trace, image or reading, and who is watching it. Click a tile to read and
-  set its properties, run its commands, switch its periodic tasks, open live
-  plots or a window its extension provides, or **Pause** it: everything
-  stays off the instrument until you resume it, while you use it by hand.
+- **Devices**: every instrument as a tile, with whether it is connected (and
+  if not, why) and a live preview of its trace, image or reading.
 - **Servers**: start, stop and restart them, read their logs, choose whether
-  each starts at login, edit their config (in a form, or as text), and see
-  which programs are connected, and which servers run older code than their
-  folders hold; **Update** (or **Update all**) loads the new code.
-- **Recipes**: your recipes, each with **Run**, **Stop** and its code, which
-  you change and save in place, in colour, with your devices' commands
-  offered as you type (or a whole file of them, in a window of its own). A
-  device's page lists those that use it, and **Save as recipe...** keeps a
-  command you just ran as one.
-- **Add**: write the config of a new server by picking its drivers (or the
-  devices your extensions offer), keep a server running in the background, or
-  add the devices of another computer.
-- **Settings**: light or dark, or the same as the desktop; your extensions,
-  and what is wrong with them.
+  each starts at login, edit their config, and see which programs are
+  connected and which servers run older code than their folders hold.
+- **Recipes**: your saved snippets, each with **Run**, **Stop** and its code,
+  which you edit in place with your devices' commands offered as you type.
+- **Add**: set up a new server by picking drivers, keep one running in the
+  background, or add the devices of another computer.
 
-Closed, it keeps watching from the tray and tells you when something breaks.
-`insthub gui --install` puts it in the applications menu. The window is an
-ordinary client: it never waits for an instrument, and opening or closing it
-changes nothing for your servers. More in [the guide](docs/guide.md#the-manager-window).
+The window is an ordinary client: it never waits for an instrument, and
+opening or closing it changes nothing for your servers. Closed, it keeps
+watching from the tray and tells you when something breaks. More in
+[the guide](docs/guide.md#the-manager-window).
 
 ## AI agents
 
@@ -241,13 +322,48 @@ changes nothing for your servers. More in [the guide](docs/guide.md#the-manager-
 claude mcp add --scope user insthub -- insthub mcp     # with the insthub command installed for yourself
 ```
 
-Claude Code (or any agent that speaks MCP) can then list the instruments, read
-their documentation from your docstrings, call commands, set properties, take
-live traces and run your recipes, with large arrays handed over as files. What a device marks
+Claude Code, or any agent that speaks MCP, then has eight tools that work for
+every instrument: list them, read their documentation, call commands, set
+properties, take live traces and run your recipes. Each device describes
+itself, so the agent reads your docstrings, the units and limits you gave and
+what is dangerous, instead of guessing. And since the servers run as
+services, the instruments are there whenever it asks, with no terminal to keep
+open.
+
+To the server, an agent is one more client: it waits in line like everyone
+else, and the window lists it while it is connected. What a device marks
 dangerous needs a separate tool, `call_dangerous`, so you can let the agent
-use everything else without being asked. The **AI agents** page of `insthub
-gui` does this setup with a click and shows which agents are connected. See
-[AI agents](docs/agents.md).
+use everything else without being asked. The **AI agents** page of the window
+does this setup with a click. See [AI agents](docs/agents.md).
+
+## More of what it does
+
+- **Fast.** A call takes about 12 microseconds, and arrays move at about
+  10 GB/s, sent straight from memory. Any call can also return at once and
+  deliver its result later, so one script can drive several instruments at
+  the same time. ([numbers](docs/architecture.md#how-fast-it-is))
+- **Nothing else to run.** There is no central service: each server stands
+  alone, and programs find it by name. insthub knows nothing about any
+  particular instrument.
+- **Devices say what they take.** A setting can carry its unit, limits and
+  choices, and a command can be marked dangerous: the window shows a spin box
+  with the unit and asks before anything dangerous, and agents read the
+  units. A simulator says so, and is marked SIM everywhere.
+  ([guide](docs/guide.md#saying-more-about-values-and-what-is-dangerous))
+- **Recipes.** Keep the snippets you run again and again as Python functions,
+  and run them by name: from the window, with `insthub run square freq=2e3`,
+  or by asking an agent. Run that way, each is checked against its devices
+  first, so a misspelled command stops it before anything runs.
+  ([guide](docs/guide.md#recipes))
+- **Extensions.** An instrument's project offers its devices, and windows of
+  its own for them, with one small file, `insthub-extension.toml`.
+  [`examples/extension`](examples/extension) is a complete one to copy.
+  ([guide](docs/guide.md#extensions))
+- **Looked after.** `insthub logs SERVER` shows what any server logged, from
+  any computer. After you edit a driver, `insthub list` and the window say
+  which servers still run the old code, and `insthub service update` restarts
+  them. `insthub.states()` saves what every instrument was set to, next to
+  your data. ([running servers](docs/running-servers.md))
 
 ## Documentation
 
@@ -258,21 +374,22 @@ gui` does this setup with a click and shows which agents are connected. See
 | [Using insthub](docs/guide.md) | writing devices, putting existing drivers on the bus, calls, streams, errors, GUIs, the window, extensions, recipes, the command line |
 | [Running servers](docs/running-servers.md) | starting servers, keeping them running in the background, who sets up what, several computers |
 | [AI agents](docs/agents.md) | letting Claude Code or another agent use the instruments: setup, the tools, what comes back |
-| [Design](docs/design.md) | the rules every change follows, extensions (an instrument's driver and UI in one folder, each run where its libraries are), recipes, and what we learned from other lab-control projects |
-| [examples/](examples/) | four runnable examples, a file of recipes, and [a reference extension](examples/extension) (a laser with a panel and an app) to start your own from, all on simulated instruments |
+| [Design](docs/design.md) | the rules every change follows, extensions, recipes, and what we learned from other lab-control projects |
+| [examples/](examples/) | four runnable examples, a file of recipes, and [a reference extension](examples/extension) to start your own from, all on simulated instruments |
 
 ## Status
 
-- 569 tests cover calls, streams, device lifecycle, finding servers,
+- 733 tests cover calls, streams, device lifecycle, finding servers,
   reconnecting, mixed insthub versions, the command line, config files,
-  services, extensions (the reference extension among them), recipes, the
-  GUIs, the agent interface, and how little `import insthub` loads. Run them
-  with `python -m pytest tests` (about a minute).
+  services, extensions, recipes, the GUIs, the agent interface, and how
+  little `import insthub` loads. Run them with `python -m pytest tests`
+  (about two minutes).
 - Developed and tested on Linux with Python 3.11, 3.12 and 3.14. Written to
   run on Windows, but never run there.
 - Not included: passwords or encryption for network connections, clients for
-  languages other than Python, and a way to cancel a command that an
-  instrument is already carrying out.
+  languages other than Python, a way to reserve a device for a sequence of
+  calls, and a way to cancel a command that an instrument is already carrying
+  out.
 
 ## License
 
@@ -308,6 +425,7 @@ insthub/
   insthub-extension.toml   insthub's own extension: its simulated instruments and that panel
   cli.py        the insthub command
 docs/           the pages above
+  images/       the README's pictures; screenshots.py takes ui-demo.png from the window
 examples/       runnable examples
   extension/    the reference extension: a simulated laser, with a panel and an app
 tests/

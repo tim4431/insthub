@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" role="img" aria-labelledby="title desc">
+  <title id="title">Servers as services, instruments from the command line</title>
+  <desc id="desc">insthub service install turns a server's config file into a background service,
+    which starts at login and restarts after a crash. From then on the insthub command operates the
+    instruments from any terminal: list, info, call, set, watch, view, run and pause, and logs and
+    service update look after the services.</desc>
+  <defs>
+    <filter id="shadow" x="-10%" y="-20%" width="120%" height="150%">
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#0f172a" flood-opacity="0.08"/>
+    </filter>
+  </defs>
+  <style>
+    text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; fill: #0f172a; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace; font-size: 12px; }
+    .name { font-size: 14px; font-weight: 600; }
+    .sub { font-size: 12px; fill: #64748b; }
+    .title { font-size: 15px; font-weight: 700; }
+    .group { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; fill: #94a3b8; }
+    .cmd { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace; font-size: 12px; text-anchor: middle; }
+    .pill { font-size: 12px; text-anchor: middle; fill: #334155; }
+    .card { fill: #ffffff; filter: url(#shadow); }
+    .row { fill: #f8fafc; stroke: #e2e8f0; }
+    .link { fill: none; stroke: #2a78d6; stroke-width: 2; stroke-linecap: round; }
+  </style>
+
+  <rect width="960" height="400" rx="20" fill="#f8fafc"/>
+
+  <!-- a terminal: install once, then operate -->
+  <rect x="40" y="106" width="320" height="188" rx="12" fill="#0f172a" filter="url(#shadow)"/>
+  <path d="M52,106 H348 A12,12 0 0 1 360,118 V134 H40 V118 A12,12 0 0 1 52,106 Z" fill="#1e293b"/>
+  <circle cx="58" cy="120" r="4.5" fill="#f87171"/>
+  <circle cx="72" cy="120" r="4.5" fill="#fbbf24"/>
+  <circle cx="86" cy="120" r="4.5" fill="#34d399"/>
+  <text x="200" y="124" font-size="12" font-weight="600" text-anchor="middle" style="fill:#cbd5e1">Terminal</text>
+  <text class="mono" x="56" y="162"><tspan style="fill:#34d399">$</tspan><tspan style="fill:#f8fafc"> insthub service install scopes.toml</tspan></text>
+  <text class="mono" x="70" y="184" style="fill:#94a3b8">state: active, its server is up</text>
+  <text class="mono" x="56" y="214"><tspan style="fill:#34d399">$</tspan><tspan style="fill:#f8fafc"> insthub call rigol measure VPP</tspan></text>
+  <text class="mono" x="70" y="236" style="fill:#94a3b8">0.812</text>
+  <text class="mono" x="56" y="266"><tspan style="fill:#34d399">$</tspan><tspan style="fill:#f8fafc"> insthub watch rigol ch1</tspan></text>
+
+  <!-- the insthub command -->
+  <rect class="card" x="410" y="30" width="230" height="340" rx="18"/>
+  <text class="title" x="430" y="62">insthub</text>
+  <text class="sub" x="430" y="80">one command for all of it</text>
+
+  <text class="group" x="430" y="106">SET UP</text>
+  <rect x="430" y="114" width="190" height="26" rx="8" fill="#ecfdf5"/>
+  <text class="cmd" x="525" y="131" style="fill:#047857">service install</text>
+  <rect x="430" y="146" width="190" height="26" rx="8" fill="#ecfdf5"/>
+  <text class="cmd" x="525" y="163" style="fill:#047857">service update</text>
+  <rect x="430" y="178" width="190" height="26" rx="8" fill="#ecfdf5"/>
+  <text class="cmd" x="525" y="195" style="fill:#047857">logs</text>
+
+  <text class="group" x="430" y="228">OPERATE</text>
+  <rect x="430" y="236" width="92" height="26" rx="8" fill="#eff6ff"/>
+  <text class="cmd" x="476" y="253" style="fill:#1d4ed8">list</text>
+  <rect x="528" y="236" width="92" height="26" rx="8" fill="#eff6ff"/>
+  <text class="cmd" x="574" y="253" style="fill:#1d4ed8">info</text>
+  <rect x="430" y="268" width="92" height="26" rx="8" fill="#eff6ff"/>
+  <text class="cmd" x="476" y="285" style="fill:#1d4ed8">call</text>
+  <rect x="528" y="268" width="92" height="26" rx="8" fill="#eff6ff"/>
+  <text class="cmd" x="574" y="285" style="fill:#1d4ed8">set</text>
+  <rect x="430" y="300" width="92" height="26" rx="8" fill="#eff6ff"/>
+  <text class="cmd" x="476" y="317" style="fill:#1d4ed8">watch</text>
+  <rect x="528" y="300" width="92" height="26" rx="8" fill="#eff6ff"/>
+  <text class="cmd" x="574" y="317" style="fill:#1d4ed8">view</text>
+  <rect x="430" y="332" width="92" height="26" rx="8" fill="#eff6ff"/>
+  <text class="cmd" x="476" y="349" style="fill:#1d4ed8">run</text>
+  <rect x="528" y="332" width="92" height="26" rx="8" fill="#eff6ff"/>
+  <text class="cmd" x="574" y="349" style="fill:#1d4ed8">pause</text>
+
+  <!-- the services it installed -->
+  <text class="title" x="690" y="96">Background services</text>
+  <text class="sub" x="690" y="114">start at login, restart after a crash</text>
+
+  <rect class="card" x="690" y="130" width="230" height="96" rx="16"/>
+  <circle cx="710" cy="156" r="5" fill="#10b981"/>
+  <text class="name" x="724" y="161">scopes</text>
+  <text x="904" y="160" font-size="11" text-anchor="end" style="fill:#047857">running</text>
+  <rect class="row" x="706" y="178" width="99" height="30" rx="8"/>
+  <text class="pill" x="755" y="197">rigol</text>
+  <rect class="row" x="811" y="178" width="99" height="30" rx="8"/>
+  <text class="pill" x="860" y="197">siglent</text>
+
+  <rect class="card" x="690" y="242" width="230" height="96" rx="16"/>
+  <circle cx="710" cy="268" r="5" fill="#10b981"/>
+  <text class="name" x="724" y="273">synthhd</text>
+  <text x="904" y="272" font-size="11" text-anchor="end" style="fill:#047857">running</text>
+  <rect class="row" x="706" y="290" width="99" height="30" rx="8"/>
+  <text class="pill" x="755" y="309">synthhd</text>
+
+  <!-- links -->
+  <path class="link" d="M360,200 H410"/>
+  <circle cx="360" cy="200" r="4" fill="#2a78d6"/>
+  <circle cx="410" cy="200" r="4" fill="#2a78d6"/>
+  <path class="link" d="M640,200 C674,200 656,178 690,178"/>
+  <path class="link" d="M640,200 C674,200 656,290 690,290"/>
+  <circle cx="640" cy="200" r="4" fill="#2a78d6"/>
+  <circle cx="690" cy="178" r="4" fill="#2a78d6"/>
+  <circle cx="690" cy="290" r="4" fill="#2a78d6"/>
+</svg>
