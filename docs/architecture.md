@@ -178,7 +178,7 @@ page, the AI agents' tools. The answer holds:
 |---|---|
 | `commands` | each command's signature and docstring; optionally `params`, the metadata of its parameters, and `dangerous` |
 | `properties` | each property's docstring and whether it can be written; optionally `meta` and `dangerous` (writing it is) |
-| `streams`, `tasks`, `status` | its streams with their last frame, its periodic tasks, whether it is connected |
+| `streams`, `tasks`, `status` | its streams, each with how many frames it has published, when the last one was and what it holds (`float32[1001]`); its periodic tasks; whether it is connected |
 | `extension`, `extension_version`, `simulated` | optionally, what the device is: the extension it belongs to, and whether it talks to a simulator |
 
 *Metadata* has five words: `unit`, `min`, `max`, `step` and `choices`
