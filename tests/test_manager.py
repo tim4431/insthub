@@ -24,8 +24,10 @@ import insthub  # noqa: E402
 from insthub import (  # noqa: E402
     cli,
     config,
+    cookbook,
     editor,
     extensions,
+    file_window,
     forms,
     inventory,
     launcher,
@@ -409,8 +411,8 @@ def test_the_recipes_that_use_a_device_are_checked_then_run_in_a_process_of_thei
         assert tab.head.pill.text() == "done" and tab.tiles["tune"].view.word == "done"  # its tile says so too
         took, _, when = tab.tiles["tune"].view.caption.partition(" · ")      # how long it took, and when
         assert took.startswith("in ") and took.endswith(" s") and when == "just now"
-        window.recipe_ends[pages._key(tab.current())] = ("good", "done", 1.5, time.time() - 125)
-        assert pages.recipe_state(window, tab.current()) == ("good", "done", "in 1.50 s · 2 min ago")
+        window.recipe_ends[cookbook._key(tab.current())] = ("good", "done", 1.5, time.time() - 125)
+        assert cookbook.recipe_state(window, tab.current()) == ("good", "done", "in 1.50 s · 2 min ago")
 
         tab.choose("broken")                                                 # it fails: why, and where
         assert tab.output.toPlainText() == "" and tab.status.text() == ""   # (what tune printed was tune's)
@@ -650,19 +652,21 @@ def test_long_output_keeps_the_line_you_read_and_what_you_selected(window):
 
 
 def test_what_a_recipe_returned_and_uses_as_the_window_writes_them():
-    assert pages._result_text(None) == "(no result)" and pages._result_text(5) == "Result: 5"
-    assert pages._result_text({"a": 1}) == 'Result:\n{\n  "a": 1\n}'
-    long = pages._result_text(list(range(200_000)))                          # (as JSON: a line each)
-    assert long.startswith("Result:\n[\n  0,\n  1,\n") and len(long) < pages.RESULT_SHOWN + 100
+    assert cookbook._result_text(None) == "(no result)" and cookbook._result_text(5) == "Result: 5"
+    assert cookbook._result_text({"a": 1}) == 'Result:\n{\n  "a": 1\n}'
+    long = cookbook._result_text(list(range(200_000)))                       # (as JSON: a line each)
+    assert long.startswith("Result:\n[\n  0,\n  1,\n") and len(long) < cookbook.RESULT_SHOWN + 100
     assert long.endswith(",\n... and 1,688,896 more characters, not shown")  # (at the end of a line)
-    assert pages._result_text("x" * 300_000) == f"Result:\n{'x' * 200_000}\n... and 100,000 more characters, not shown"
+    assert cookbook._result_text("x" * 300_000) == \
+        f"Result:\n{'x' * 200_000}\n... and 100,000 more characters, not shown"
     uses = (recipes.Use("sa.ch1", "center", "set", 3), recipes.Use("sa.ch1", "sweep", "call", 4),
             recipes.Use("sa", "center", "get", 5))
     r = recipes.Recipe("look", devices=("sa.ch1", "sa"), uses=uses)
-    assert pages._uses(r) == "Uses <b>sa.ch1</b>: center = ..., sweep() · <b>sa</b>: center"
-    assert pages._cut("a\nb\nc\n", "a\nb\nc\nd\n") == 0 and pages._cut("a\nb\nc\n", "b\nc\nd\n") == 2
-    assert pages._cut("a\nb\n", "x\ny\n") is None and pages._cut("ab\nb\n", "b\nc\n") == 3  # (whole lines only)
-    assert pages._units("a\U0001f600b") == 4
+    assert cookbook._uses(r) == "Uses <b>sa.ch1</b>: center = ..., sweep() · <b>sa</b>: center"
+    assert cookbook._cut("a\nb\nc\n", "a\nb\nc\nd\n") == 0 and cookbook._cut("a\nb\nc\n", "b\nc\nd\n") == 2
+    assert cookbook._cut("a\nb\n", "x\ny\n") is None
+    assert cookbook._cut("ab\nb\n", "b\nc\n") == 3  # (whole lines only)
+    assert cookbook._units("a\U0001f600b") == 4
 
 
 FORM_RECIPES = '''\
@@ -752,14 +756,14 @@ def test_what_a_recipe_s_tile_shows():
     r = recipes.Recipe("look", "lab", Path("/x/lab.py"), 4, title="Look at it.", doc="Closely.",
                        devices=("sa", "scope"), named_later=True, dangerous=True,
                        params={"f": recipes.Param("f", 1e3, "1e3", meta={"unit": "Hz"})})
-    view = pages.recipe_view(r)
+    view = cookbook.recipe_view(r)
     assert (view.title, view.subtitle, view.message, view.chips) == (
         "look", "sa · scope · one named when it runs", "Look at it.", ("f=1e3 Hz",))
     assert (view.badge, view.word) == ("DANGEROUS", "ready")
     assert view.tip == "lab.look · your recipes · lab.py, line 4\nLook at it.\nClosely."
-    plain = pages.recipe_view(recipes.Recipe("bare", "lab", Path("/x/lab.py"), 9, title="bare"))
+    plain = cookbook.recipe_view(recipes.Recipe("bare", "lab", Path("/x/lab.py"), 9, title="bare"))
     assert (plain.subtitle, plain.message, plain.chips, plain.badge) == ("no device", "", (), "")  # (no docstring)
-    broken = pages.recipe_view(dataclasses.replace(r, error="it is an async def"), ("bad", "cannot be used", ""))
+    broken = cookbook.recipe_view(dataclasses.replace(r, error="it is an async def"), ("bad", "cannot be used", ""))
     assert (broken.status, broken.message) == ("bad", "Cannot be used: it is an async def")
     app = qt.application()
     font = app.font()
@@ -773,7 +777,7 @@ def test_what_a_recipe_s_tile_shows():
 
 def test_the_recipes_page_lists_every_recipe_and_opens_nothing_by_itself(window, monkeypatch):
     opened = []
-    monkeypatch.setattr(pages, "open_path", lambda path: opened.append(path) or True)
+    monkeypatch.setattr(cookbook, "open_path", lambda path: opened.append(path) or True)
     window.show_page("recipes")
     page = window.recipes_page
     assert window.pages.currentWidget() is page and window.sidebar.nav["recipes"].isChecked()
@@ -807,7 +811,7 @@ def test_the_recipes_page_lists_every_recipe_and_opens_nothing_by_itself(window,
     page.search.setText("nothing like it")
     assert not view.nothing.isHidden() and "nothing like it" in view.nothing.text()
     page.search.clear()
-    menu = view.menu_for(pages._key(view._recipes[0]))                       # a tile's menu
+    menu = view.menu_for(cookbook._key(view._recipes[0]))                    # a tile's menu
     assert [(x.text(), x.isEnabled()) for x in menu.actions()] == [
         ("Run", True), ("Open its file", True), ("Open in your editor", True), ("Copy the command that runs it", True)]
 
@@ -934,11 +938,11 @@ def test_edits_are_never_replaced_when_the_file_changes_on_disk(window, monkeypa
     assert spin(5, lambda: not view.disk.isHidden())                         # editor: said, and the edit kept
     assert "dbm + 1" in code.toPlainText() and code.is_dirty() and "It says so." not in code.toPlainText()
     assert view.disk.text.text().startswith("<b>lab.py</b> changed on disk.")
-    looks, reads, read, look = [], [], pages._read_code, view._refresh_code
-    monkeypatch.setattr(pages, "_read_code", lambda r: reads.append(r) or read(r))
+    looks, reads, read, look = [], [], cookbook._read_code, view._refresh_code
+    monkeypatch.setattr(cookbook, "_read_code", lambda r: reads.append(r) or read(r))
     monkeypatch.setattr(view, "_refresh_code", lambda *a, **k: looks.append(1) or look(*a, **k))
     assert spin(2, lambda: len(looks) >= 3) and reads == []                 # (that version is not read again
-    monkeypatch.setattr(pages, "_read_code", read)                          # at each render)
+    monkeypatch.setattr(cookbook, "_read_code", read)                       # at each render)
     monkeypatch.delattr(view, "_refresh_code")
     assert not view.save()                                                   # a save writes nothing then
     assert "lab.py changed on disk" in view.status.text() and "dbm + 1" not in path.read_text()
@@ -1142,8 +1146,8 @@ def test_code_not_saved_when_the_program_ends_without_asking_is_kept_and_offered
     again = manager.Manager(refresh_ms=150)                                  # the next start: offered
     try:
         assert spin(2, lambda: asked) and asked[0][0] == "Changes not saved" and str(kept) in asked[0][1]
-        assert {pages.FileEditor.key_of(kept), pages.FileEditor.key_of(other.with_name(".other.unsaved.py"))} \
-            <= set(again.file_editors)
+        key_of = file_window.FileEditor.key_of
+        assert {key_of(kept), key_of(other.with_name(".other.unsaved.py"))} <= set(again.file_editors)
         assert again.settings.value("unsaved-copies") is None                # (asked once)
     finally:
         again.close()
@@ -1225,7 +1229,7 @@ def test_a_recipe_s_code_has_room_to_be_edited(window):
     window.resize(1920, 1150)
     window.show()
     view = open_recipe(window, "tune")
-    assert spin(1, lambda: view.code.height() > pages._lines_high(view.code, 30))  # the Recipes page: all it has
+    assert spin(1, lambda: view.code.height() > cookbook._lines_high(view.code, 30))  # the Recipes page: all it has
     assert view.code.width() > view.output.width() * 1.3                    # (and more of its width than Output)
     with insthub.Server("t", [sim.SimSynth(), sim.Loopback()]):
         assert spin(5, lambda: word(window, "device", "local:t", "synth") == "connected")
@@ -1239,7 +1243,7 @@ def test_a_recipe_s_code_has_room_to_be_edited(window):
             child, parent = parent, parent.parentWidget()
         assert spin(5, lambda: "tune" in tab.tiles)
         tab.choose("tune")
-        assert spin(1, lambda: tab.code.height() >= pages._lines_high(tab.code, pages.CODE_LINES_LEAST))
+        assert spin(1, lambda: tab.code.height() >= cookbook._lines_high(tab.code, cookbook.CODE_LINES_LEAST))
 
 
 def test_a_file_that_holds_a_paragraph_separator_is_only_shown(window, tmp_path):
@@ -1317,7 +1321,7 @@ def test_the_code_box_completes_what_the_devices_have(window):
 # ---------------------------------------------------------------- a file, in a window of its own
 def editor_of(window, path):
     """The window a file is open in (Manager.edit_file)."""
-    return window.file_editors[pages.FileEditor.key_of(path)]
+    return window.file_editors[file_window.FileEditor.key_of(path)]
 
 
 def menu_item(menu, text):
@@ -1332,7 +1336,7 @@ def test_a_recipes_file_is_changed_and_saved_in_a_window_of_its_own(window, monk
     view = open_recipe(window, "tune")
     view.open_button.click()                                                 # Open file: all of it, at the recipe
     ed = editor_of(window, path)
-    assert isinstance(ed, pages.FileEditor) and ed.isVisible() and ed.windowTitle() == "lab.py[*] - insthub"
+    assert isinstance(ed, file_window.FileEditor) and ed.isVisible() and ed.windowTitle() == "lab.py[*] - insthub"
     assert not ed.isWindowModified()                                         # ([*]: marked while edited)
     assert ed.header.title.text() == "lab.py" and str(path.parent) in ed.header.subtitle.text()
     code = ed.code
@@ -1341,12 +1345,13 @@ def test_a_recipes_file_is_changed_and_saved_in_a_window_of_its_own(window, monk
     assert ed.header.pill.isHidden() and not ed.save_button.isEnabled() and window.unsaved() == []
 
     nap = next(r for r in view._recipes if r.name == "nap")                  # its tile's menu: the same window,
-    menu_item(view.menu_for(pages._key(nap)), "Open its file")              # at that recipe
+    menu_item(view.menu_for(cookbook._key(nap)), "Open its file")           # at that recipe
     assert editor_of(window, path) is ed and len(window.file_editors) == 1
     assert code.textCursor().blockNumber() + 1 == nap.line
     opened = []
-    monkeypatch.setattr(pages, "open_path", lambda p: opened.append(p) or True)
-    menu_item(view.menu_for(pages._key(nap)), "Open in your editor")        # and in your editor, as before
+    for module in (cookbook, file_window):                                   # (a recipe's menu, the file's window)
+        monkeypatch.setattr(module, "open_path", lambda p: opened.append(p) or True)
+    menu_item(view.menu_for(cookbook._key(nap)), "Open in your editor")     # and in your editor, as before
     ed.open_button.click()
     assert opened == [path, path]
 

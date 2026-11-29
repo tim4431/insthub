@@ -910,7 +910,7 @@ of the driver's code.
 
 *Status: implemented (step 15): `insthub/editor.py`, the code boxes, and
 `insthub/complete.py`, what they offer and mark; a recipe's code changed and
-saved where it is shown, a window per file (`pages.FileEditor`) for recipes
+saved where it is shown, a window per file (`file_window.FileEditor`) for recipes
 files, server configs and `devices.toml`, and **New recipe file...**; the New
 server dialog's "more keys" box and preview; the arguments line of the
 Commands tab. [Editing in the window](guide.md#editing-in-the-window) in the

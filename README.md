@@ -419,6 +419,8 @@ insthub/
   render.py     results as JSON plus files and plots, for agents
   manager.py    insthub gui: the window (refreshing, navigation, actions), the tray icon
   pages.py      what each page of it shows      forms.py    its dialogs that set things up
+  cookbook.py   its recipes: a tile each, one opened to run, the Recipes page
+  file_window.py   a file in a window of its own, to read and change all of it
   inventory.py  what it knows of servers and devices, and how it asks them (no Qt)
   widgets.py    its look: colours, icons, tiles  launcher.py its launcher icon
   sim.py        simulated instruments           bench.py    insthub bench

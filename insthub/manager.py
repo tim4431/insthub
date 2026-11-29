@@ -22,7 +22,7 @@ how each one is reached, and the controls to look after them and set them up.
                  one opened: a control per parameter, its code (to change: Save; Run saves
                  first), Run and Stop, what it printed.  New recipe file...
     a file       a recipes file, a server's config, devices.toml in a window of its own, to
-                 read and change all of it (pages.FileEditor, one per file: edit_file).  The
+                 read and change all of it (file_window.FileEditor, one per file: edit_file).  The
                  window asks before it leaves code with edits not saved (ask_unsaved), or
                  quits; hidden in the tray, it keeps them
     AI agents    giving Claude Code or another agent the instruments; which are connected
@@ -37,6 +37,7 @@ It is made of four layers, each knowing only the ones below it:
 
     manager.py    this window: the refresh loop, navigation, actions, the tray, main()
     pages.py      what each page shows          forms.py    the dialogs that set things up
+                  (the recipes: cookbook.py; a file in a window of its own: file_window.py)
     inventory.py  what is known and how it is found out (no Qt)
     widgets.py    the look: colours, icons, tiles (knows nothing of insthub)
 
@@ -69,7 +70,19 @@ from pathlib import Path
 
 import numpy as np
 
-from . import complete, editor, extensions, forms, launcher, pages, recipes, registry, service
+from . import (
+    complete,
+    cookbook,
+    editor,
+    extensions,
+    file_window,
+    forms,
+    launcher,
+    pages,
+    recipes,
+    registry,
+    service,
+)
 from . import widgets as ui
 from .client import PROCESS_TOKEN, log_text
 from .device import busy_with
@@ -330,7 +343,7 @@ class Manager(QtWidgets.QMainWindow):
         self._follow: tuple | None = None  # (server key, device or None): the page to show again once its restart is over
         self._back: tuple | str = "devices"  # where the device page goes back to
         self._py_context: tuple | None = None  # (what it was made from, complete.PyContext): see python_context
-        self.file_editors: dict[str, pages.FileEditor] = {}  # file (pages.FileEditor.key_of) -> its window open
+        self.file_editors: dict[str, file_window.FileEditor] = {}  # file (FileEditor.key_of) -> its window open
         self._asking: set = set()  # what workers find out now: "extensions", drivers' keys (see _ask_once)
         self._offers: tuple = (None, ())  # (the extensions found, the drivers they offer): see driver_offers
         self._args: dict[tuple, tuple] = {}  # (driver, folder, base) -> (its constructor's arguments, when read)
@@ -345,7 +358,7 @@ class Manager(QtWidgets.QMainWindow):
         self.servers_page = pages.ServersPage(self)
         self.device_page = pages.DevicePage(self)
         self.server_page = pages.ServerPage(self)
-        self.recipes_page = pages.RecipesPage(self)
+        self.recipes_page = cookbook.RecipesPage(self)
         self.agents_page = pages.AgentsPage(self)
         self.settings_page = pages.SettingsPage(self)
         self.pages = QtWidgets.QStackedWidget()
@@ -527,13 +540,13 @@ class Manager(QtWidgets.QMainWindow):
         self.submit(self.actions, fn, ok, failed, finish=True)
 
     def confirm(self, title: str, text: str, action: str, parent: QtWidgets.QWidget | None = None) -> bool:
-        """Ask first (ui.confirm), over `parent` (a window of a file: pages.FileEditor), else this one."""
+        """Ask first (ui.confirm), over `parent` (a window of a file: file_window.FileEditor), else this one."""
         return ui.confirm(parent or self, title, text, action)
 
     def _code_owners(self) -> list:
         """What holds code that can be changed and saved, each in its box `code`: the recipe open on
-        a device's page and on the Recipes page (pages._Recipes), and each file's window open
-        (pages.FileEditor, in file_editors until it is closed).  Each saves its box (save(): whether
+        a device's page and on the Recipes page (cookbook._Recipes), and each file's window open
+        (file_window.FileEditor, in file_editors until it is closed).  Each saves its box (save(): whether
         it is saved now) and makes the copy kept of it (unsaved_copy()).  Not a form (a server's
         "more keys"): its own Save and Cancel are what keeps or drops its edits."""
         return [self.device_page.recipes, self.recipes_page.view, *self.file_editors.values()]
@@ -1528,17 +1541,17 @@ class Manager(QtWidgets.QMainWindow):
             return
         dialog.exec()
 
-    def edit_file(self, path: str | Path, line: int | None = None, kind: str = "") -> pages.FileEditor | None:
-        """Open a file in a window of its own, to read and change all of it (pages.FileEditor;
+    def edit_file(self, path: str | Path, line: int | None = None, kind: str = "") -> file_window.FileEditor | None:
+        """Open a file in a window of its own, to read and change all of it (file_window.FileEditor;
         `kind`, for what it offers and checks: "recipes", "server", "devices" or ""): the window
         that has it open already, if one has, comes to the front.  `line` (from 1): the cursor goes
         there.  None if it cannot be read as text (said, with a way to open it elsewhere)."""
         path = Path(path).expanduser()
-        key = pages.FileEditor.key_of(path)
+        key = file_window.FileEditor.key_of(path)
         window = self.file_editors.get(key)
         if window is None:
             try:
-                window = pages.FileEditor(self, path, kind)
+                window = file_window.FileEditor(self, path, kind)
             except (OSError, ValueError, SyntaxError) as e:  # (UnicodeDecodeError is a ValueError)
                 if self.confirm("insthub", f"Cannot open {path} here.\n\n{getattr(e, 'strerror', None) or e}",
                                 "Open in your editor") and not pages.open_path(path):
