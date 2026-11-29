@@ -168,6 +168,63 @@ def _front(window: QtWidgets.QWidget, activate: bool = True) -> None:
         window.activateWindow()
 
 
+def _activation_token() -> str:
+    """The activation token the desktop handed this program and no window has used yet ("" if none).
+    The dock hands one to the program it starts, and GNOME's tray extension one with each click on
+    the tray icon or in its menu; until a window uses it, the desktop shows insthub as starting (a
+    busy pointer, a dot in the dock), else for 15 s: also after Quit, the program long gone.  (A
+    window used it only if the desktop mapped it: one that goes before that wasted it.)  Qt keeps
+    it in the environment (XDG_ACTIVATION_TOKEN) until a window is shown or activated, where
+    os.environ (read at startup) does not see it.  Only Wayland has them."""
+    if QtGui.QGuiApplication.platformName() != "wayland":
+        return ""
+    import ctypes
+
+    getenv = ctypes.CDLL(None).getenv
+    getenv.restype = ctypes.c_char_p
+    return (getenv(b"XDG_ACTIVATION_TOKEN") or b"").decode(errors="replace")
+
+
+def _set_activation_token(token: str) -> None:
+    """Hold `token` (one another `insthub gui` was started with) for the next window shown or activated."""
+    import ctypes
+
+    ctypes.CDLL(None).setenv(b"XDG_ACTIVATION_TOKEN", token.encode(), 1)
+
+
+def _hand_back_token(then=None) -> bool:
+    """Give the desktop back the activation token (_activation_token) of a click in the tray menu that
+    shows no window: a window of one transparent pixel takes it (Qt activates a window with it as it
+    shows it) and closes once it is active, or after half a second (the desktop may only let it ask for
+    attention); then `then()`.  False, and nothing done, if there is no token."""
+    if not _activation_token():
+        return False
+    blank = QtWidgets.QWidget(None, Qt.WindowType.FramelessWindowHint)
+    blank.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    blank.resize(1, 1)
+    app = QtGui.QGuiApplication.instance()
+    ended = []
+
+    def end(*_):
+        if ended:
+            return
+        ended.append(True)
+        app.focusWindowChanged.disconnect(focused)
+        blank.close()
+        blank.deleteLater()
+        if then is not None:
+            then()
+
+    def focused(*_):
+        if blank.isActiveWindow():
+            end()
+
+    app.focusWindowChanged.connect(focused)
+    QtCore.QTimer.singleShot(500, end)
+    blank.show()
+    return True
+
+
 # ---------------------------------------------------------------- the window
 class _Workers:
     """Up to `size` threads that run the jobs submitted, in order; submit() returns a Future.  As a
@@ -1597,11 +1654,26 @@ class Manager(QtWidgets.QMainWindow):
         if not self.ask_unsaved("quit"):
             return
         self._quitting = True
+        handed = self.use_activation_token()  # (Quit in the tray menu: while the window is still shown)
         self._shutdown()
         self.close()
         app = QtWidgets.QApplication.instance()
         if app is not None and self.tray is not None:  # without a tray, closing the last window quits by itself
-            app.quit()
+            if handed:  # the event loop sends it to the desktop the next time it waits: one more turn, then end
+                QtCore.QTimer.singleShot(0, app.quit)
+            elif not _hand_back_token(app.quit):  # (the window hidden in the tray: one of a pixel takes it)
+                app.quit()
+
+    def use_activation_token(self) -> bool:
+        """Give back the activation token a click on the tray icon or in its menu came with
+        (_activation_token), by activating the window with it while it is still shown, so that the
+        desktop stops showing insthub as starting; call it just before the window hides or closes.
+        True if there was one: it reaches the desktop the next time the event loop waits."""
+        handle = self.windowHandle()
+        if handle is None or not self.isVisible() or not _activation_token():
+            return False
+        handle.requestActivate()  # (Qt activates with the token it was handed, and forgets it)
+        return True
 
     def _shutdown(self) -> None:
         if self._closed:
@@ -1747,9 +1819,12 @@ class _Tray(QtWidgets.QSystemTrayIcon):
     def _activated(self, reason) -> None:
         if reason == QtWidgets.QSystemTrayIcon.ActivationReason.Trigger:  # a left click, where the desktop sends one
             if self.window.isVisible() and self.window.isActiveWindow():
+                self.window.use_activation_token()  # (else the desktop shows insthub as starting for 15 s)
                 self.window.hide()
             else:
                 self.window.bring_up()
+        elif reason == QtWidgets.QSystemTrayIcon.ActivationReason.MiddleClick:
+            _hand_back_token()  # (it came with one too)
 
     @property
     def notify(self) -> bool:
@@ -1787,12 +1862,12 @@ class _Tray(QtWidgets.QSystemTrayIcon):
         notify = menu.addAction("Notify me when something breaks")
         notify.setCheckable(True)
         notify.setChecked(self.notify)
-        notify.toggled.connect(lambda on: self.settings.setValue("notify", on))
+        notify.toggled.connect(lambda on: (self.settings.setValue("notify", on), _hand_back_token()))
         if sys.platform.startswith("linux"):
             login = menu.addAction("Start at login, in the tray")
             login.setCheckable(True)
             login.setChecked(launcher.autostart())
-            login.toggled.connect(lambda on: launcher.set_autostart(on))
+            login.toggled.connect(lambda on: (launcher.set_autostart(on), _hand_back_token()))
         menu.addSeparator()
         menu.addAction("Quit (servers keep running)").triggered.connect(lambda: self.window.quit())
 
@@ -1833,8 +1908,8 @@ def _single_instance(tray_only: bool):
     probe = network.QLocalSocket()
     probe.connectToServer(name)
     if probe.waitForConnected(500):
-        if not tray_only:
-            probe.write(b"show\n")
+        if not tray_only:  # with the activation token this start came with, for the window to use (_activation_token)
+            probe.write(f"show {os.environ.get('XDG_ACTIVATION_TOKEN', '')}".rstrip().encode() + b"\n")
             probe.waitForBytesWritten(500)
         probe.disconnectFromServer()
         return None
@@ -1842,6 +1917,26 @@ def _single_instance(tray_only: bool):
     listener = network.QLocalServer()
     listener.listen(name)  # if this fails (e.g. the path is too long), run anyway, just without the check
     return listener
+
+
+def _answer_knocks(listener, window: Manager) -> None:
+    """Bring the window up when another `insthub gui` is started: it knocks on `listener` with "show",
+    or "show TOKEN", the activation token the desktop started it with, for the window to use."""
+
+    def knocked():
+        while (sock := listener.nextPendingConnection()) is not None:
+            def read(sock=sock):
+                while sock.canReadLine():
+                    token = bytes(sock.readLine()).decode(errors="replace").strip().partition(" ")[2]
+                    if token:
+                        _set_activation_token(token)
+                    window.bring_up()
+
+            sock.readyRead.connect(read)
+            sock.disconnected.connect(sock.deleteLater)
+            read()  # what arrived before the connection above was made
+
+    listener.newConnection.connect(knocked)
 
 
 def main(tray_only: bool = False) -> int:
@@ -1858,18 +1953,7 @@ def main(tray_only: bool = False) -> int:
     tray = QtWidgets.QSystemTrayIcon.isSystemTrayAvailable()
     app.setQuitOnLastWindowClosed(not tray)
     window = Manager(tray=tray, style_app=True)
-
-    def knocked():  # another `insthub gui` was started: it wants this window shown
-        while (sock := listener.nextPendingConnection()) is not None:
-            def read(sock=sock):
-                if sock.readAll():
-                    window.bring_up()
-
-            sock.readyRead.connect(read)
-            sock.disconnected.connect(sock.deleteLater)
-            read()  # what arrived before the connection above was made
-
-    listener.newConnection.connect(knocked)
+    _answer_knocks(listener, window)
     if not (tray_only and tray):
         window.show()
     code = run(app)

@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import tomllib
+import types
 from pathlib import Path
 
 import numpy as np
@@ -3028,6 +3029,25 @@ def test_one_window_at_a_time():
         first.close()
 
 
+def test_a_second_start_hands_the_window_its_activation_token(monkeypatch):
+    """The dock hands each start an activation token and shows insthub as starting until a window uses
+    it: a second start, which only knocks, passes its own on to the window it brings up."""
+    qt.application()
+    first = manager._single_instance(tray_only=False)
+    held, shown = [], []
+    monkeypatch.setattr(manager, "_set_activation_token", held.append)
+    manager._answer_knocks(first, types.SimpleNamespace(bring_up=lambda: shown.append(list(held))))
+    try:
+        monkeypatch.setenv("XDG_ACTIVATION_TOKEN", "from-the-dock")
+        assert manager._single_instance(tray_only=False) is None
+        assert spin(3, lambda: shown) and shown == [["from-the-dock"]]          # held before it came up
+        monkeypatch.delenv("XDG_ACTIVATION_TOKEN")
+        assert manager._single_instance(tray_only=False) is None
+        assert spin(3, lambda: len(shown) == 2) and held == ["from-the-dock"]  # none: up all the same
+    finally:
+        first.close()
+
+
 def test_one_window_per_screen(monkeypatch):
     screen = manager._screen
     assert screen("wayland", ":0") == screen("xcb", ":0") == screen("xcb", "unix:1") == screen("offscreen", "") == ""
@@ -3070,9 +3090,11 @@ def test_launcher(tmp_path, monkeypatch, capsys):
         result = subprocess.run(["desktop-file-validate", str(menu)], capture_output=True, text=True)
         assert result.returncode == 0, result.stdout + result.stderr
     assert "applications menu" in capsys.readouterr().out
+    assert "StartupNotify=true" in text  # (the desktop shows it as starting until its window comes up)
     launcher.set_autostart(True)
     autostart = launcher.autostart_path()
     assert autostart == tmp_path / "config" / "autostart" / "insthub.desktop"
+    assert "StartupNotify=false" in autostart.read_text()  # to the tray: no window comes up
     if shutil.which("desktop-file-validate"):
         result = subprocess.run(["desktop-file-validate", str(autostart)], capture_output=True, text=True)
         assert result.returncode == 0, result.stdout + result.stderr
@@ -3402,3 +3424,76 @@ def test_quitting_waits_for_what_the_user_asked_for_but_not_for_a_read(window):
     with pytest.raises(RuntimeError):
         window.probes.submit(lambda: None)  # (no more jobs once it is shut down)
     release.set()
+
+
+def test_quit_in_the_tray_menu_gives_back_the_desktops_activation_token(tray_window, monkeypatch):
+    """Before GNOME's tray extension passes on a click in the tray menu, it hands the program an
+    activation token and shows insthub as starting (a busy pointer, a dot in the dock) until a window
+    uses it: for some 10 s after Quit, the program long gone.  Quit activates the window with it while
+    it is still shown, and ends one turn of the event loop later, once that has been sent."""
+    window = tray_window
+    window.show()
+    spin(0.2)
+    handle, activated, ended = window.windowHandle(), [], []
+    monkeypatch.setattr(handle, "requestActivate", lambda: activated.append(window.isVisible()))
+    monkeypatch.setattr(qt.application(), "quit", lambda: ended.append(True))
+    monkeypatch.setattr(manager, "_activation_token", lambda: "from-the-tray")
+    window.quit()
+    assert activated == [True] and not ended  # while the window was still shown; the end comes next
+    assert spin(2, lambda: ended)
+    monkeypatch.setattr(manager, "_activation_token", lambda: "")
+    assert not window.use_activation_token()  # (none handed: nothing to give back)
+
+
+def test_the_window_opens_no_other_window_of_its_own():
+    """A widget shown before it is in a layout is a window of its own for a moment.  The first window
+    shown takes the activation token insthub was started with (_activation_token): gone at once, it
+    wastes it, and the desktop shows insthub as starting for 15 s.  Neither the window and its pages
+    nor a device's page open one."""
+    others = []
+
+    class Spy(qt.QtCore.QObject):
+        def eventFilter(self, obj, event):
+            if event.type() == qt.QtCore.QEvent.Type.PlatformSurface and isinstance(obj, qt.QtGui.QWindow) and \
+                    event.surfaceEventType() == qt.QtGui.QPlatformSurfaceEvent.SurfaceEventType.SurfaceCreated:
+                owner = next((w for w in qt.QtWidgets.QApplication.topLevelWidgets() if w.windowHandle() is obj), None)
+                if not isinstance(owner, manager.Manager):
+                    others.append(type(owner).__name__)
+            return False
+
+    app, spy = qt.application(), Spy()
+    app.installEventFilter(spy)
+    window = manager.Manager(refresh_ms=150)
+    try:
+        window.show()
+        with insthub.Server("t", [sim.SimSynth()], tcp=0):
+            assert spin(5, lambda: word(window, "device", "local:t", "synth") == "connected")
+            window.open_device("local:t", "synth")
+            rows = lambda: window.device_page.props.rows.values()
+            assert spin(3, lambda: any(row.settable for row in rows()))  # (each with its Set button)
+            spin(0.2)
+        assert others == []
+    finally:
+        app.removeEventFilter(spy)
+        window.close()
+        spin(0.1)
+
+
+def test_quit_hidden_in_the_tray_gives_the_token_back_through_a_window_of_a_pixel(tray_window, monkeypatch):
+    """Quit in the tray menu with the window hidden: no window of insthub's is shown to use the token
+    the click came with, so one of a single transparent pixel is, just until it is active (or half a
+    second); the end comes after.  As for a click on a choice of the menu that opens nothing."""
+    window = tray_window  # (never shown)
+    ended = []
+    monkeypatch.setattr(qt.application(), "quit", lambda: ended.append(True))
+    monkeypatch.setattr(manager, "_activation_token", lambda: "from-the-tray")
+    blanks = lambda: [w for w in qt.QtWidgets.QApplication.topLevelWidgets()
+                      if w.isVisible() and w.size() == qt.QtCore.QSize(1, 1)]
+    window.quit()
+    assert len(blanks()) == 1 and not ended
+    assert spin(2, lambda: ended) and not blanks()
+    handed = []
+    monkeypatch.setattr(manager, "_hand_back_token", lambda: handed.append(True))
+    actions = {action.text(): action for action in window.tray.menu.actions()}
+    actions["Notify me when something breaks"].trigger()
+    assert handed == [True]

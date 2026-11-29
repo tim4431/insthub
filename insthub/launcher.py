@@ -65,9 +65,9 @@ Icon={icon}
 Terminal=false
 Categories=Science;Engineering;
 Keywords=instrument;lab;device;server;oscilloscope;
-StartupNotify=true
+StartupNotify={str("--tray" not in args).lower()}
 StartupWMClass={APP_ID}
-"""
+"""  # (StartupNotify: the desktop shows it as starting until a window comes up: started to the tray, none does)
 
 
 def install(desktop: bool = True, python: str | None = None) -> list[Path]:

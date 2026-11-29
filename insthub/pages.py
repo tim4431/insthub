@@ -2777,9 +2777,9 @@ def _setting(title: str, detail: str, *controls) -> QtWidgets.QWidget:
     text.addWidget(ui.label(title))
     row.hint = ui.label(detail, "small", wrap=True, select=True)
     row.hint.setTextFormat(Qt.TextFormat.RichText)
-    row.hint.setVisible(bool(detail))
     text.addWidget(row.hint)
     layout.addLayout(text, 1)
+    row.hint.setVisible(bool(detail))  # (only now that it is in the row: shown before, it would be a window)
     for control in controls:
         layout.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
     return row
