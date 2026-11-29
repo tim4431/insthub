@@ -63,10 +63,11 @@ from .errors import BusError, DeviceNotFound, did_you_mean
 
 ENV = "INSTHUB_RECIPES"  #: your recipes folder, instead of ~/.config/insthub/recipes
 YOURS = "yours"  #: the origin of a recipe of yours (else: its extension's id; "" for a file named directly)
+#: How a new file of yours starts (save(), and New recipe file... in the window), before its first recipe.
 _NEW_FILE = ('"""My insthub recipes (docs/guide.md#recipes): each public function is one.\n\n'
              '`insthub run NAME` runs one; insthub gui lists them, each also on the page of the devices it uses.\n'
              '"""\nimport insthub\n')
-_DECORATOR_KEYS = ("params", "dangerous")
+_DECORATOR_KEYS = ("params", "dangerous")  #: what @recipe(...) takes (the editor offers them)
 _OUTPUT_KEPT = 200_000  #: characters of a Run's output kept (the last ones)
 _LITERAL_ERRORS = (ValueError, TypeError, SyntaxError, MemoryError, RecursionError)  # of ast.literal_eval
 _BUS_NAMED = {"call": "call", "future": "call", "get": "get", "set": "set"}  #: dev.bus.<this>("name", ...)
