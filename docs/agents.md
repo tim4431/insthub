@@ -8,7 +8,7 @@ setting, the way you would while debugging.
 `insthub mcp` makes this possible. It is a small program that the agent starts
 and talks to through the [Model Context Protocol](https://modelcontextprotocol.io)
 (MCP), the standard way for agents to use outside tools. For insthub it is
-just another client, like an experiment script: the servers and drivers do not
+one more client, like an experiment script: the servers and drivers do not
 change and do not know it exists.
 
 ```mermaid
@@ -23,7 +23,7 @@ flowchart TB
 ```
 
 It needs nothing beyond insthub. Plots additionally need matplotlib
-(`pip install "insthub[mcp] @ ..."` or just `pip install matplotlib`).
+(`pip install "insthub[mcp] @ ..."` or `pip install matplotlib`).
 
 ## Setting it up
 
@@ -68,15 +68,15 @@ claude mcp add --scope user insthub -- insthub mcp
 - **After an update.** The agent starts `insthub mcp` once per session, so
   after a `git pull` it still runs the old code. `list_devices` then adds a
   note ("this insthub mcp runs older insthub code than the disk holds
-  (insthub/mcp.py changed since it started): ask the user to reconnect it"),
-  and the agent can ask you to reconnect it: in Claude Code, `/mcp`, then
+  (insthub/mcp.py changed since it started): ask the user to reconnect it").
+  The agent can then ask you to reconnect it: in Claude Code, `/mcp`, then
   reconnect insthub. The servers themselves are brought up to date as
   [updating](running-servers.md#updating) says.
 
 Other MCP clients (Claude Desktop, other agents) take the same command and
 arguments in their own configuration.
 
-The manager window does the same with a click: in `insthub gui`, the **AI
+The manager window does the same with a click. In `insthub gui`, the **AI
 agents** page shows the command and the JSON for this installation, with the
 full path filled in, and sets it up for Claude Code (or removes it again).
 
@@ -90,22 +90,22 @@ Options of `insthub mcp`:
 ## Seeing what an agent does
 
 A device somebody paused (Pause in the window, `insthub pause`) refuses the
-agent's calls too, and `list_devices` marks it as paused; a snapshot of it
+agent's calls too, and `list_devices` marks it as paused. A snapshot of it
 fails at once instead of waiting for a frame (with `fresh=0`, it returns the
-last frame from before the pause, marked `"paused": true`). The agent is told, in the tool
-descriptions and in each refusal, that a person paused it, usually to use the
-instrument by hand, and to tell the user rather than resume it. A pause the
-agent made itself (`call(device, "$pause")`) is labelled "an AI agent", and
-its refusals say that instead: resume it only if this conversation paused it. Nothing stops
-it from resuming, though: like everything else here, it is a request, not a
-lock.
+last frame from before the pause, marked `"paused": true`). The agent is told,
+in the tool descriptions and in each refusal, that a person paused it, usually
+to use the instrument by hand, and to tell the user rather than resume it. A
+pause the agent made itself (`call(device, "$pause")`) is labelled "an AI
+agent (insthub mcp)", and its refusals say that instead: resume it only if
+this conversation paused it. Nothing stops it from resuming, though: like
+everything else here, it is a request, not a lock.
 
 An agent's `insthub mcp` is an ordinary client, so `insthub gui` shows it like
-any other program, named after the agent that started it: "AI agent (Claude
-Code)" among the programs connected to a server, and among the watchers of the
-streams it takes snapshots of. The sidebar counts the agents connected, the
-tray menu lists them, and the tray announces each new one ("An AI agent is
-using the instruments"). This is how to notice that an agent is acting on
+any other program, named after the agent that started it. It is "AI agent
+(Claude Code)" among the programs connected to a server, and among the
+watchers of the streams it takes snapshots of. The sidebar counts the agents
+connected, the tray menu lists them, and the tray announces each new one ("An
+AI agent is using the instruments"). This is how to notice that an agent is acting on
 real hardware while you are doing something else.
 
 ## How the agent finds the instruments
@@ -122,8 +122,9 @@ There are two steps, and you only set up the first.
    `list_devices` notes a server there that does not answer, and a
    `devices.toml` that cannot be read. It lists each device where the other
    tools find it (as `insthub.locate` does: this computer first, then
-   `devices.toml`'s `[devices]`); a name that two servers have, so that the
-   tools refuse it as ambiguous, is left out with a note that says so.
+   `devices.toml`'s `[devices]`, then its `[servers]`). A name that two
+   servers have, so that the tools refuse it as ambiguous, is left out with a
+   note that says so.
    A server you start later is visible at the agent's next call.
 
 The agent's knowledge of each instrument is whatever `describe` returns: the
@@ -140,7 +141,7 @@ describes itself. There is no separate tool for each command.
 | Tool | Does | Like |
 |---|---|---|
 | `list_devices()` | every device: server, type, connected or not, its extension, `"simulated": true` for a simulator, names of its commands, properties and streams | `insthub list` |
-| `describe(device)` | signature and docstring of each command, with its parameters' units, limits and choices (`params`); properties (settable or read-only, with `meta`); what is `dangerous`; streams with their last frame, periodic tasks, status, state; the [recipes](guide.md#recipes) that use the device, with their parameters | `insthub info` |
+| `describe(device)` | signature and docstring of each command, with its parameters' units, limits and choices (`params`); properties (settable or read-only, with `meta`); what is `dangerous`; streams, with how many frames each has published (`frames`), how old its last one is (`age_s`) and what it holds (`kind`, such as `float32[1001]`); periodic tasks, status, state; the [recipes](guide.md#recipes) that use the device, with their parameters | `insthub info` |
 | `get(device, property)` | read a property | `dev.power` |
 | `set(device, property, value)` | write a property, unless it is marked dangerous | `dev.power = -10` |
 | `call(device, command, args, kwargs)` | run a command, unless it is marked dangerous; also the bus commands `$release`, `$open`, `$task`, `$pause` and `$resume` | `dev.measure("VPP", channel=2)` |
@@ -148,14 +149,14 @@ describes itself. There is no separate tool for each command.
 | `call_dangerous(device, command, args, kwargs)` | run a command marked dangerous, or write a property marked dangerous with `"$set"` and `[property, value]` | `dev.fire()` |
 | `run_recipe(name, params, timeout)` | run a [recipe](guide.md#recipes), a Python function the user keeps, by the name `describe` lists, in a program of its own, and return what it returns. One whose check finds a problem, or that uses something marked dangerous, is refused | `insthub run comb start=5000` |
 
-`get`, `call`, `call_dangerous` and `snapshot` take `plot=true` to add a
-picture of the result, and `get`, `set`, `call`, `call_dangerous` and
+`get`, `call`, `call_dangerous`, `snapshot` and `run_recipe` take `plot=true`
+to add a picture of the result, and `get`, `set`, `call`, `call_dangerous` and
 `run_recipe` take a `timeout` in seconds.
 
 Recipes let you tell an agent "set up the comb" and have it run the code the
 window's **Recipes** tab runs, instead of working out the calls again.
-`run_recipe` checks the recipe against its devices first, as the window does,
-and refuses it if a device is not on the bus or is paused, or lacks a command
+`run_recipe` checks the recipe against its devices first, as the window does.
+It refuses it if a device is not on the bus or is paused, or lacks a command
 or property the recipe uses. It also refuses a recipe that uses something
 marked dangerous, or that says `@recipe(dangerous=True)`: only you run such a
 recipe, from the window or with `insthub run`. Otherwise it runs the recipe
@@ -185,8 +186,8 @@ self-calibration that takes the instrument away for minutes. A property is
 marked when writing it is (see [saying more about
 values](guide.md#saying-more-about-values-and-what-is-dangerous)). A
 property that `accessors` makes of a driver's `get_output()` and
-`set_output(on)` writes the same setting as the command `set_output`, so
-marking either one marks both, and neither is a way around the other. `set`
+`set_output(on)` writes the same setting as the command `set_output`.
+Marking either one marks both, so neither is a way around the other. `set`
 and `call` refuse these, also when the property is written through `call`
 with `$set`, and say to use `call_dangerous`:
 
@@ -196,7 +197,7 @@ exactly this, use call_dangerous('laser', 'fire', ...); they may be asked first.
 ```
 
 So you can allow every tool except `call_dangerous` and `run_recipe` in
-Claude Code, and the agent works without asking you, except before anything
+Claude Code. The agent then works without asking you, except before anything
 dangerous and before running one of your recipes. With `/permissions`, or in
 `.claude/settings.json`:
 
@@ -211,7 +212,7 @@ with any values an agent picks (see [the tools](#the-tools)).
 The tool's MCP annotations mark it destructive, for clients that look at
 them. The other bus commands (`$release`, `$open`, `$task`, `$pause`,
 `$resume`) manage the session, not the instrument's settings, so `call` runs
-them as before. Each check asks the device's server, so a server restarted
+them. Each check asks the device's server, so a server restarted
 with new code is never judged from what the agent saw earlier.
 
 Errors come back as the driver raised them, with the last lines of the
@@ -227,9 +228,9 @@ ValueError: frequency 30000.0 MHz outside 10.0-24000.0 MHz
 
 ## What comes back
 
-Results are JSON. Bulk data is the exception: an agent reads every number
-it is given, so an array with more than 64 elements, a long text or a byte
-string is saved to a file and replaced by a summary. A 1001-point spectrum
+Results are JSON. Bulk data is the exception, since an agent reads every
+number it is given. An array with more than 64 elements, a long text or a
+byte string is saved to a file and replaced by a summary. A 1001-point spectrum
 comes back as:
 
 ```json
@@ -285,10 +286,9 @@ remembers. Many devices acquire only while somebody is subscribed, because a
 well-written periodic task skips the readout while nobody watches. Their
 remembered frame may date from when the last viewer closed.
 
-If no frame arrives within `timeout` (10 s), the agent is told what it would
-need to know: whether the stream has ever published, and how old its last
-frame is. A stream name that does not exist is refused with the list of
-streams the device has.
+If no frame arrives within `timeout` (10 s), the agent is told whether the
+stream has ever published, and how old its last frame is. A stream name that
+does not exist is refused with the list of streams the device has.
 
 ## Passing data to a device
 
@@ -369,7 +369,7 @@ Lab instruments are on insthub: `insthub list`, `insthub info DEVICE`,
 Save arrays with `insthub call ... --save FILE`.
 ```
 
-This works today and needs no setup. MCP adds structured results, pictures,
+This needs no setup. MCP adds structured results, pictures,
 `snapshot` with `fresh`, passing files as arguments, and agents that have no
 shell.
 
@@ -394,8 +394,8 @@ There are two ways:
   What a device marks dangerous needs `call_dangerous`, and whether the agent
   may use that without asking is up to you. Limits that protect an
   instrument, such as a maximum power, belong in its driver, where they apply
-  to every client; metadata (`max=`) is advice and is not enforced. Claude
-  Code asks before each tool call unless you allow the tools: allow the
+  to every client. Metadata (`max=`) is advice and is not enforced. Claude
+  Code asks before each tool call unless you allow the tools. Allow the
   read-only ones (`list_devices`, `describe`, `get`, `snapshot`), or every
   tool except `call_dangerous` (and `run_recipe`, unless you trust your
   recipes with any values an agent picks).

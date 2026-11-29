@@ -21,7 +21,7 @@ says how to use one.
 | `laser.toml` | a server for the laser, as **New server** writes one | `path`, the folder the device's modules are in; `extension`, the manifest's `id`; and its constructor's arguments |
 
 The modules with generic names (`device`, `ui`) are inside a package named
-after the extension, `demolaser_insthub`: Python keeps one module of a name
+after the extension, `demolaser_insthub`. Python keeps one module of a name
 per program, so two extensions that each had a top-level `device.py` could
 not be used together.
 
@@ -47,9 +47,9 @@ insthub open laser panel                     # the panel, in a window of its own
 insthub open laser app                       # the app
 ```
 
-In the window (`insthub gui`), the laser's tile is marked SIM, its page's
+In the window (`insthub gui`), the laser's tile is marked SIM, and its page's
 **Open** button offers **Laser panel** and **Laser app** (so does a right-click
-on its tile), and **Add → New server...** offers
+on its tile). **Add → New server...** offers
 "Demo laser: a simulated diode laser, no hardware needed". `insthub ext remove .`
 takes the extension off your list again.
 

@@ -146,9 +146,9 @@ even during a long sweep. It must not use the instrument.
 `log`, `open`, `close`, `publish`, `subscribers`, `state`, `set_state`,
 `set_meta`, `tasks`, `connected`, `streams`, `link_errors`,
 `reconnect_interval`, `open_on_start`, `extension`, `extension_version`,
-`simulated`, `poll`, `dangerous`. (A command or property named `poll`,
-`simulated`, `extension` or `dangerous` from before still works; the name then
-just declares nothing.)
+`simulated`, `description`, `address`, `poll`, `dangerous`. (A command or
+property of your own named `poll`, `simulated`, `extension` or `dangerous`
+works too; the name then declares nothing.)
 
 A device class also works without any server: `LockIn().open()` and plain
 method calls behave as ordinary Python.
@@ -164,7 +164,8 @@ insthub.serve(insthub.wrap(PowerSupply, "psu", kwargs={"port": "/dev/ttyUSB0"}))
 
 Every public method becomes a command and every public property becomes a
 property. The driver object is created on the device thread when the session
-opens and created again after a link error, so reconnecting comes for free.
+opens and created again after a link error, so reconnecting needs no code of
+yours.
 
 | Argument of `wrap` | Purpose |
 |---|---|
@@ -293,9 +294,10 @@ its extension, whether it is connected, its state dict and the time it was
 read. A device whose server does not answer within 2 s (`timeout=`) gets
 `{"server": ..., "error": ...}` instead, so one stuck server does not stop
 the rest. Each name is read where `insthub.device(name)` would find it: a
-device of this computer before one elsewhere, and a name that two servers
-of this computer have, or two elsewhere, gets `{"error": ...}` naming them,
-since `insthub.device` refuses to guess too. `insthub.states(["scope", "synth"])` asks only those, and
+device of this computer before one elsewhere. A name that two servers of
+this computer have, or two elsewhere, gets `{"error": ...}` naming them,
+since `insthub.device` refuses to guess too.
+`insthub.states(["scope", "synth"])` asks only those, and
 `insthub.states(address="tcp://labpc:8700")` only the devices of that
 server.
 
@@ -526,17 +528,17 @@ layout.addWidget(Controls(device, exclude=["live", "set_timebase"]))  # what the
 out (each takes a list of names, or one name). Writing a property or running a
 command that the device marks dangerous asks first. The controls start their
 calls with `qt.start`, so they never freeze the panel, also when the server has
-gone away, and they say an error under the setting (in red, in your program
+gone away. They say an error under the setting (in red, in your program
 too) or in the command's result. The controls show the device as it was when
 they were made; call `load(device.bus.describe())` on them to show it as it is now,
 for example after it was paused. `Settings` emits `changed(name, value)` once a
 value is set.
 
 `insthub/sim_ui.py` is a complete example: insthub's own panel for its
-simulated scope (two traces, the timebase from 1 ns to 10 s per division as
-the device takes it, sent through `qt.follow` and shown as the scope took
-it, live on or off, a measurement, and the scope's other commands as
-`Controls`). The reference extension's panel,
+simulated scope. It has two traces, the timebase from 1 ns to 10 s per
+division (sent through `qt.follow` and shown as the scope took it), live on
+or off, a measurement, and the scope's other commands as `Controls`. The
+reference extension's panel,
 `examples/extension/demolaser_insthub/ui/panel.py`, is a smaller one: a
 laser's power as a slider, its temperature, and `Controls` for the rest. To
 try a panel, run it in a window of its own:
@@ -564,7 +566,7 @@ window closes the panel's widget. An extension's manifest names its panels
 
 An *app* is a whole program instead, for a device whose UI is a full
 application. It takes the device's address and name (`--address ADDRESS
---name NAME`, as its manifest says), and when it is given an address it only
+--name NAME`, as its manifest says). When it is given an address it only
 attaches to that device, so it never starts a second server for the same
 instrument. Without an address, it may host the device itself when no server
 runs, importing the device's code only then.
@@ -580,15 +582,19 @@ counts the devices and servers, and marks the ones that are broken.
 servers on this computer, the installed services that are not running, and
 the servers of other computers listed in `devices.toml`. A tile says whether
 its instrument is connected (connected, busy, not opened yet, released, paused
-or pausing, or not connected and why), and under its name its class and where
-it is (its address, from the arguments it was made with, such as
-`10.108.57.16` or `GPIB0::18`). It shows a small live preview of what the device publishes: a trace, an
-image or a number. A device that publishes nothing shows the figures of its
-state instead, and one with neither its `description` from the config (else
-its driver's docstring). The preview is the stream's last frame, fetched once a second,
-so it never makes an instrument acquire: a scope that only reads out while
-somebody watches stays idle until something does. The search box filters by
-device, class, address, description or server.
+or pausing, or not connected and why). Under its name it shows its class and
+where it is (its address, from the arguments it was made with, such as
+`10.108.57.16` or `GPIB0::18`). It shows a small live preview of what the
+device publishes: a trace, an image or a number. A device that publishes
+nothing shows the figures of its state instead, and one with neither its
+`description` from the config (else its driver's docstring). The preview is
+the stream's last frame, fetched once a second, so it never makes an
+instrument acquire: a scope that only reads out while somebody watches stays
+idle until something does. When the device has several streams, the preview
+shows one that is publishing. **Preview shows**, in the menu of a right-click
+on the tile, or a right-click on the preview on the device's page, chooses
+another. The search box filters by device, class, address, description or
+server.
 
 Click a tile to see whether its instrument is connected and since when, what
 it is doing, and which programs are watching it. Its tabs show:
@@ -627,7 +633,7 @@ who paused it and since when. **⋯ → Edit in lab.toml...** (named after the
 server's config file) changes its driver, arguments or **Open at start** there.
 A device whose [extension](#extensions) has a UI for it gets a button to open
 it, such as **Open Scope panel** for the scope of `insthub sim`, or one
-**Open** button with a menu of them when it has several; a right-click on its
+**Open** button with a menu of them when it has several. A right-click on its
 tile offers them too. Each opens in a program of its own, run with the
 extension's Python. If the extension is not on this computer, its page says so:
 "extension hp8562a is not installed on this computer: `insthub ext add
@@ -644,7 +650,7 @@ window started), and its devices' pages say it too (see [after changing
 code](running-servers.md#after-changing-code)). Such a server, where the
 window can restart it, and a service whose unit an older insthub wrote (its
 page says what is old about it) get **Update**, beside **Restart** and in
-their card's menu, and the Servers page then has **Update all**, which asks
+their card's menu. The Servers page then has **Update all**, which asks
 once and says what restarts (see [updating](running-servers.md#updating)).
 The window also says when it runs older insthub code itself, in its sidebar
 and on its Settings page. A service can be started, stopped, restarted and
@@ -660,7 +666,7 @@ after its devices opens the same form with a new device in it (for a server
 that runs from a `.toml` file). **⋯ → Open lab.toml as text** opens all of
 the file in a window of its own, to change anything in it, with insthub's
 keys, your drivers' arguments and their values offered as you type (see
-[editing in the window](#editing-in-the-window)); once it is saved, the
+[editing in the window](#editing-in-the-window)). Once it is saved, the
 window offers to restart the server. **⋯ → Open in your editor** opens it in
 your text editor instead.
 
@@ -691,18 +697,20 @@ files by hand:
 - **Simulated instruments** starts `insthub sim`.
 
 **Recipes** lists all your [recipes](#recipes) and your extensions', with
-the same **Run** and **Stop**; **New recipe file...** makes a file in your
+the same **Run** and **Stop**. **New recipe file...** makes a file in your
 recipes folder and opens it in a window of its own, to write recipes in, and
 **Open folder** opens your recipes folder.
 
 **AI agents** lets an AI agent such as Claude Code use the instruments (see
 [agents](agents.md)); a connected agent is listed as "AI agent (Claude Code)"
 and counted in the sidebar. **Settings** chooses a light or dark look (or the
-desktop's), turns the previews off, and shows the files insthub uses (**Edit**
+desktop's) and turns the previews or the notifications off. It starts the
+window at login and puts it in the applications menu, as the tray menu and
+`insthub gui --install` do (below). It shows the files insthub uses (**Edit**
 beside `devices.toml` changes it in a window of its own, **Open** in your
-text editor) and your
-[extensions](#extensions): where each was found, and what is wrong with one
-that cannot be used. **Add folder...** and **Remove** change your list of them.
+text editor) and your [extensions](#extensions): where each was found, and
+what is wrong with one that cannot be used. **Add folder...** and **Remove**
+change your list of them.
 
 The window is an ordinary client: it needs only Qt, never waits for a server,
 and can be closed and reopened at any time without affecting anything.
@@ -805,17 +813,17 @@ window asked (about once a second): a device whose server does not answer
 offers only its name. Nothing is asked of an instrument while you type, and
 your code never runs.
 
-In a server's config: after `[`, `server`, `devices.` and the tables of the
-devices in the file; the keys of `[server]`; in a device's table, insthub's
-keys with what each takes (`lazy`: true or false), and the arguments of its
-driver's constructor with their defaults, read from the driver's source
-without running it; then values: `true` or `false`, an argument's default,
-the drivers your extensions offer after `driver = "`, and, while the device's
-server runs, the names of its commands and properties in `poll`, `dangerous`
-and `meta`. A key that is there already is not offered again, nor, in **more
-keys**, an argument whose field has a value. In `devices.toml`: its two
-tables, the names of devices on other computers the window knows, and an
-address to fill in.
+In a server's config, it offers after `[` the tables `server`, `devices.` and
+those of the devices in the file, and the keys of `[server]`. In a device's
+table, it offers insthub's keys with what each takes (`lazy`: true or false),
+and the arguments of its driver's constructor with their defaults, read from
+the driver's source without running it. Then come values: `true` or `false`,
+an argument's default, the drivers your extensions offer after `driver = "`,
+and, while the device's server runs, the names of its commands and properties
+in `poll`, `dangerous` and `meta`. A key that is there already is not
+offered again, nor, in **more keys**, an argument whose field has a value. In
+`devices.toml`: its two tables, the names of devices on other computers the
+window knows, and an address to fill in.
 
 **What is underlined.** In Python, what makes the code not Python, as you
 type; while it is as saved, also what `insthub check` says of its recipes
@@ -839,22 +847,22 @@ FILE.toml`, since that imports the driver.
   cannot be saved, nothing runs, and the output says why. Code that is not
   Python is neither saved nor run: the output says the line, and the cursor
   goes there. **Save** writes it all the same, and says that none of the
-  file's recipes can be used until it is fixed; above the recipes, the file
+  file's recipes can be used until it is fixed. Above the recipes, the file
   then has an **Open it here** link, at the line.
 - **Changed on disk.** The window looks at the file about once a second.
   While nothing is changed here, a change made elsewhere (in your editor, by
-  git) is shown at once. Your changes are never replaced: if the file changes
+  git) is shown at once. Your changes are never replaced. If the file changes
   while you have some, a bar says so, with **Reload** (show the file as it is
   now; your changes go) and **Keep mine** (saving then asks before it writes
   over the file as it is now). The window never writes over a version of
   the file it has not shown you without asking first. A recipe's code is
   only its lines of the file: a change elsewhere in it (another recipe, a
-  line above) is no change to them, and they are simply followed. If the
-  recipe is gone from the file (renamed or deleted elsewhere), **Keep mine**
-  then **Save** offers to add your code at the end of the file.
+  line above) is no change to them, and the window follows them where they
+  move. If the recipe is gone from the file (renamed or deleted elsewhere),
+  **Keep mine** then **Save** offers to add your code at the end of the file.
 - **Read-only.** A file you may not write, or a recipes file in a folder
   another user may change (insthub runs none of its recipes either), is only
-  shown, and says why; so is one that holds the character U+2029 (pasted from
+  shown, and says why. So is one that holds the character U+2029 (pasted from
   a PDF), which the editor could only save as a line break.
 - **Before changes are left.** Closing a recipe, opening another, opening its
   file with **Open file**, leaving the page, closing a file's window and
@@ -863,15 +871,15 @@ FILE.toml`, since that imports the driver.
   Closing the window to the tray keeps the changes and asks nothing.
 - **When nobody can be asked.** If insthub ends while you have changes not
   saved and it cannot ask (you log out or shut down with the window in the
-  tray, or it is stopped), they are kept next to their file, as
-  `.lab.unsaved.py` (the file as it would have been saved, readable only by
-  you), and the next start offers to open them.
+  tray, or it is stopped), they are kept next to their file. The copy,
+  `.lab.unsaved.py`, is the file as it would have been saved, readable only
+  by you, and the next start offers to open it.
 - **After a save.** The recipes of a file are read again at once, so their
   tiles and parameters show the change. For a server's config, the window
   offers to restart a server that runs it, if it can (a service, or a server
-  it started), and otherwise says how; not if the file is not TOML, or has
-  something config refuses, since the server could not start again from it
-  (the status line says what). `devices.toml` is read again.
+  it started), and otherwise says how. It offers nothing if the file is not
+  TOML, or has something config refuses, since the server could not start
+  again from it (the status line says what). `devices.toml` is read again.
 
 **Open in your editor**, in a file's window, in a recipe tile's **...** menu
 and in a server's **⋯** menu, opens the file in your own text editor. It is
@@ -950,8 +958,8 @@ folder works without being installed. A UI is offered for every device that
 announces the extension's `id`, or with `types` only for the devices whose
 type (as `insthub info` shows it: the class name) is listed. For a device on
 this computer, the extension is found from the device's own folder, so
-**Open** starts the copy of the extension that its server runs; for one on
-another computer, from your extensions. insthub runs nothing of an
+**Open** starts the copy of the extension that its server runs. For one on
+another computer, it is found from your extensions. insthub runs nothing of an
 extension whose manifest, folder or Python another user may change (see
 [the design](design.md#the-manifest)). Its output goes to
 `ui/DEVICE/NAME.log` in insthub's runtime folder. `insthub open` waits 3
@@ -962,7 +970,7 @@ seconds and, if it ended with an error by then, prints the log's last lines.
 A *recipe* is a snippet you keep: a Python function in a file, which insthub
 runs by name. Set the Red Pitaya to a square wave, arm it and wait for a
 trigger, start the synthesizer's comb: write each once, as a function with
-parameters, and run it from the window, the command line, a script or an AI
+parameters. Then run it from the window, the command line, a script or an AI
 agent instead of copying it into a terminal. [Design](design.md#recipes)
 explains why it is built this way.
 
@@ -1115,7 +1123,7 @@ this and runs nothing). The recipe does not start if:
 The check also finds what the recipe uses that is marked dangerous, and which
 of its devices are simulated, whose data is not a measurement. If the
 Red Pitaya's server file marks `sour_set` and `tx_txt` dangerous (raw SCPI
-can switch an output on), `square` uses something dangerous: the window asks
+can switch an output on), `square` uses something dangerous. The window asks
 before running it, `insthub run` asks too (or needs `--yes` when there is
 nobody to ask), and agents cannot run it at all.
 
@@ -1212,8 +1220,8 @@ question before something dangerous: the same as calling the function. They
 add the recipe's folder to the end of `sys.path` and leave it there, so the
 recipe can import the files beside it, also from inside a function, and
 never hides a module of yours.
-`start()` runs it in a program of its own, as the window does: `run.stop()`
-ends it, and `run.wait(timeout)` returns what it returned, raises
+`start()` runs it in a program of its own, as the window does, and
+`run.stop()` ends it. `run.wait(timeout)` returns what it returned, raises
 `RecipeError` if it failed or was stopped before it returned (its `output`
 holds what it printed, the traceback too), or raises `TimeoutError` if it is
 still running. A recipe that catches the `KeyboardInterrupt` of a stop and
@@ -1232,7 +1240,7 @@ own, so one that hangs or crashes never takes the window or `insthub mcp`
 with it. Stop interrupts it once, as Ctrl-C would: a `KeyboardInterrupt`
 where it is, so its `finally` blocks run (as `scan` stops the comb). It
 does not interrupt it again (the window's **Stop** is greyed out while the
-recipe stops), so it never cuts that cleanup short; if the recipe is still
+recipe stops), so it never cuts that cleanup short. If the recipe is still
 running 3 seconds later, it is killed. A command it was waiting for is not
 stopped: the device finishes it, as after a timeout. In `insthub run`,
 Ctrl-C reaches the recipe directly, and if it is still running 3 seconds
@@ -1288,12 +1296,11 @@ it is. To give the function parameters or more lines, open it on the
 **Checking a file.** `insthub check FILE.py` reads a file of recipes without
 running it. It reports what makes a recipe unusable (the file is not valid
 Python, an `async def`, a `@recipe(...)` not written out as literals or naming
-a parameter the function does not have) and warns about what is probably a
+a parameter the function does not have). It warns about what is probably a
 mistake or cannot be checked (a function defined twice, a device, command or
-property named only when it runs). It does
-not ask the devices; `insthub run NAME --dry-run` does. A recipe that cannot
-be used is listed with its error, and the other recipes of its file stay
-usable.
+property named only when it runs). It does not ask the devices;
+`insthub run NAME --dry-run` does. A recipe that cannot be used is listed
+with its error, and the other recipes of its file stay usable.
 
 **An experiment's recipes.** To keep the recipes of one experiment in git
 beside its code, name their files in a manifest in its folder, and add the

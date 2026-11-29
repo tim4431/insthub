@@ -53,13 +53,13 @@ watching. One computer can run several servers, each in the Python its
 drivers need. Every instrument has a line of its own, so a scope that waits five seconds for
 a trigger does not hold up the generator. Your driver runs on one thread and
 needs no locks. If it raises an error, the program that made the call gets
-the same exception; if the instrument stops answering, the server opens it
+the same exception. If the instrument stops answering, the server opens it
 again on the next call. A program that crashes takes only itself down: the
 server drops its connection, and the instrument and the other programs carry
 on.
 
 **What insthub does not decide for you.** Each call is carried out whole,
-but a sequence of calls is not reserved: if your script sets a frequency and
+but a sequence of calls is not reserved. If your script sets a frequency and
 then measures, another program's call can land in between. When steps must
 not be split, write them as one command of the device; a command runs as one
 unit on the device's thread. To work on an instrument by hand, **Pause** it,
@@ -181,10 +181,10 @@ print(psu.measure_current())
 ```
 
 Every public method of the class became a command, with its docstring, and
-after a link error the driver object is made again. You do not even have to
-write the file: in `insthub gui`, **Add → New server...** writes it, reading
-the arguments your driver takes from its source, and **Add → Keep a server
-running...** installs the service. [Adding an instrument](docs/adding-a-device.md)
+after a link error the driver object is made again. You do not have to write
+the file yourself. In `insthub gui`, **Add → New server...** writes it,
+reading the arguments your driver takes from its source, and **Add → Keep a
+server running...** installs the service. [Adding an instrument](docs/adding-a-device.md)
 explains every key, and [running servers](docs/running-servers.md) the services.
 
 **Or let an AI agent do it.** Paste this into Claude Code, or another coding
@@ -346,7 +346,7 @@ does this setup with a click. See [AI agents](docs/agents.md).
   alone, and programs find it by name. insthub knows nothing about any
   particular instrument.
 - **Devices say what they take.** A setting can carry its unit, limits and
-  choices, and a command can be marked dangerous: the window shows a spin box
+  choices, and a command can be marked dangerous. The window shows a spin box
   with the unit and asks before anything dangerous, and agents read the
   units. A simulator says so, and is marked SIM everywhere.
   ([guide](docs/guide.md#saying-more-about-values-and-what-is-dangerous))
@@ -379,7 +379,7 @@ does this setup with a click. See [AI agents](docs/agents.md).
 
 ## Status
 
-- 733 tests cover calls, streams, device lifecycle, finding servers,
+- 727 tests cover calls, streams, device lifecycle, finding servers,
   reconnecting, mixed insthub versions, the command line, config files,
   services, extensions, recipes, the GUIs, the agent interface, and how
   little `import insthub` loads. Run them with `python -m pytest tests`
@@ -405,7 +405,7 @@ insthub/
   client.py     connect, device; proxies, futures, subscriptions, reconnecting
   codec.py      what can be sent, and how it is packed
   wire.py       the layout of a message on a connection
-  registry.py   finding servers by name         errors.py   the exceptions a call can raise
+  registry.py   finding servers and devices     errors.py   the exceptions a call can raise
   config.py     servers from a TOML file        tomlfile.py changing one in place, comments kept
   service.py    insthub service: background services, and bringing them up to date
   extensions.py finding, checking and starting extensions (insthub ext, check, open)
@@ -430,6 +430,7 @@ insthub/
   cli.py        the insthub command
 docs/           the pages above
   images/       the README's pictures; screenshots.py takes ui-demo.png from the window
+  researches/   dated notes on other lab-control projects, behind the design
 examples/       runnable examples
   extension/    the reference extension: a simulated laser, with a panel and an app
 tests/
