@@ -49,17 +49,12 @@ import re
 import stat
 import sys
 import tomllib
-import warnings
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from . import config, inventory, registry, service, tomlfile, wire
 from ._version import __version__
-from .config import ConfigWarning, _Kind
+from .config import _Kind, _warn
 from .errors import BusError, did_you_mean
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 API = 1  #: the newest manifest format this insthub reads
 MANIFEST = "insthub-extension.toml"
@@ -338,6 +333,29 @@ def load(manifest: str | Path, source: str = "") -> Extension:
     return _read(manifest, source)[0]
 
 
+def find_manifest(folder: str | Path) -> Path | None:
+    """The manifest in `folder`, or in the nearest folder above it that has one."""
+    start = Path(folder).expanduser().resolve()
+    return next((base / MANIFEST for base in (start, *start.parents) if (base / MANIFEST).is_file()), None)
+
+
+def _own(manifest: Path) -> bool:
+    """Whether a manifest is insthub's own: OWN, or that of another copy of insthub, found by where
+    it is (in a package `insthub`, next to its _version.py).  A lab has such copies: its projects
+    install the checkout beside them (`-e ../insthub`), while the window runs from an environment
+    of its own.  Their module names are found in the folder above, as this insthub's are."""
+    folder = manifest.parent
+    return manifest == OWN or (folder.name == "insthub" and (folder / "__init__.py").is_file()
+                               and (folder / "_version.py").is_file())
+
+
+def module_file(module: str, folder: str | Path) -> Path | None:
+    """The source file of a module ("package.module") in a folder, found without importing anything."""
+    stem = Path(folder).expanduser().joinpath(*module.split("."))
+    return next((p for p in (stem.with_suffix(".py"), stem / "__init__.py") if p.is_file()), None)
+
+
+# ---------------------------------------------------------------- who may change it, and its Python
 def _shared(manifest: Path) -> str | None:
     """Who other than this user may change an extension's manifest (what it says is run) or its
     folder (where a manifest may be put, and whose modules its UIs and checks import first), as
@@ -444,29 +462,7 @@ def venv_python(folder: str | Path) -> str | None:
     return None if who else python
 
 
-def find_manifest(folder: str | Path) -> Path | None:
-    """The manifest in `folder`, or in the nearest folder above it that has one."""
-    start = Path(folder).expanduser().resolve()
-    return next((base / MANIFEST for base in (start, *start.parents) if (base / MANIFEST).is_file()), None)
-
-
-def _own(manifest: Path) -> bool:
-    """Whether a manifest is insthub's own: OWN, or that of another copy of insthub, found by where
-    it is (in a package `insthub`, next to its _version.py).  A lab has such copies: its projects
-    install the checkout beside them (`-e ../insthub`), while the window runs from an environment
-    of its own.  Their module names are found in the folder above, as this insthub's are."""
-    folder = manifest.parent
-    return manifest == OWN or (folder.name == "insthub" and (folder / "__init__.py").is_file()
-                               and (folder / "_version.py").is_file())
-
-
-def module_file(module: str, folder: str | Path) -> Path | None:
-    """The source file of a module ("package.module") in a folder, found without importing anything."""
-    stem = Path(folder).expanduser().joinpath(*module.split("."))
-    return next((p for p in (stem.with_suffix(".py"), stem / "__init__.py") if p.is_file()), None)
-
-
-# ---------------------------------------------------------------- finding extensions
+# ---------------------------------------------------------------- your list of folders
 def user_file() -> Path:
     """Your list of extension folders: `paths = ["/home/me/Code/hp8562a", ...]`."""
     return registry.config_dir() / "extensions.toml"
@@ -484,6 +480,46 @@ def listed_folders() -> list[str]:
     return paths
 
 
+def add_folder(path: str | Path) -> Extension:
+    """Add an extension's folder (the folder of the manifest found from `path`) to your list,
+    extensions.toml, keeping the rest of the file as it is.  Returns the extension (it may have
+    an error; it is listed all the same).  Raises ValueError if there is no manifest, or if the
+    file cannot be read or changed safely."""
+    manifest = find_manifest(path)
+    if manifest is None:
+        raise ValueError(f"no {MANIFEST} in {Path(path).expanduser().resolve()} or above: is it an insthub "
+                         "extension's folder?")
+    paths = listed_folders()
+    if not any(Path(p).expanduser().resolve() == manifest.parent for p in paths):
+        _write_list([*paths, str(manifest.parent)])
+    return load(manifest, "added")
+
+
+def remove_folder(path: str | Path) -> list[str]:
+    """Take a folder off your list: as it is listed, or the folder of the manifest found from it
+    (from a folder inside it, or the manifest itself), as add_folder() finds it.  Returns what was
+    taken off, as it was listed.  Raises ValueError if neither is listed."""
+    folder = Path(path).expanduser().resolve()
+    manifest = find_manifest(folder) if folder.exists() else None
+    gone = {folder, manifest.parent if manifest else folder}
+    paths = listed_folders()
+    removed = [p for p in paths if Path(p).expanduser().resolve() in gone]
+    if not removed:
+        raise ValueError(f"{folder} is not in {user_file()}")
+    _write_list([p for p in paths if p not in removed])
+    return removed
+
+
+def _write_list(paths: list[str]) -> None:
+    try:
+        tomlfile.update(user_file(), {(): {"paths": paths}}, new_file=(
+            "# Folders of insthub extensions (docs/design.md#extensions).  Written by `insthub ext add` and "
+            "insthub gui; edit freely.\n"))
+    except (OSError, ValueError) as e:  # (OSError: it, or its folder, may not be written; it is another's link)
+        raise ValueError(f"{user_file()}: {getattr(e, 'strerror', None) or e}") from None
+
+
+# ---------------------------------------------------------------- finding extensions
 def _places() -> list[tuple[str, Path, str | None]]:
     """(source, folder, why it cannot be used) for each place discover() looks in after insthub's
     own extension, in order.  Your list that cannot be read is one place: the file, and why."""
@@ -619,6 +655,7 @@ def discover() -> list[Extension]:
     return found
 
 
+# ---------------------------------------------------------------- a device's extension, and its UIs
 def named(described: dict) -> str | None:
     """The id of the extension a device (its describe()) announces, if it names one: a text that is
     not empty, since it came over the network."""
@@ -626,8 +663,7 @@ def named(described: dict) -> str | None:
     return wanted if isinstance(wanted, str) and wanted else None
 
 
-def for_device(described: dict, folders: list[str] | None = None,
-               discovered: Callable[[], list[Extension]] | None = None) -> Extension | None:
+def for_device(described: dict, folders: list[str] | None = None) -> Extension | None:
     """The extension of a device, from its describe(): the manifest found from the device's own
     folders (`folders`, from the registry file of its server on this computer) whose id is the
     one the device announces, so that the very copy its server runs is the one used; else the
@@ -635,15 +671,15 @@ def for_device(described: dict, folders: list[str] | None = None,
     says why).  A device of insthub's own extension gets this insthub's, whichever copy of
     insthub its server runs (see _own): its code comes with insthub, and runs where insthub
     does.  None if the device names no extension, or none here has its id.  Only the id is
-    compared: a name that came over the network runs nothing.  `discovered`: what gives the
-    discovered extensions (default: discover), for looking up several devices with one."""
-    return _for_device(described, folders, discovered)[0]
+    compared: a name that came over the network runs nothing."""
+    return _for_device(described, folders, discover)[0]
 
 
 def _for_device(described: dict, folders, discovered) -> tuple[Extension | None, Extension | None]:
-    """(for_device()'s answer; when that is None, the extension of a manifest found from the
-    device's own folders whose id is another than the one it announces, if there is one: the
-    mistake of a class whose `extension` is not its manifest's id)."""
+    """(for_device()'s answer, with `discovered()` giving the discovered extensions; when that is
+    None, the extension of a manifest found from the device's own folders whose id is another
+    than the one it announces, if there is one: the mistake of a class whose `extension` is not
+    its manifest's id)."""
     wanted = named(described)
     if wanted is None:
         return None, None
@@ -656,7 +692,7 @@ def _for_device(described: dict, folders, discovered) -> tuple[Extension | None,
         if ext.id == wanted:
             return ext, None
         other = other or (ext if ext.id and not ext.builtin else None)
-    same = [ext for ext in (discovered or discover)() if ext.id == wanted]
+    same = [ext for ext in discovered() if ext.id == wanted]
     found = next((ext for ext in same if ext.usable), same[0] if same else None)
     return found, None if found is not None else other
 
@@ -694,6 +730,7 @@ def server_uis(devices: dict[str, dict], address: str) -> dict[str, tuple[Extens
     return found
 
 
+# ---------------------------------------------------------------- out of date
 NAMED = 3  #: how many files outdated() names before "and N more"
 
 
@@ -770,49 +807,9 @@ def _files(paths: list[str]) -> str:
     """Files as a person reads them: each as its folder's name and its own ("insthub/server.py"),
     the first few (NAMED) in order, then how many more."""
     names = sorted(f"{os.path.basename(os.path.dirname(path))}/{os.path.basename(path)}" for path in paths)
-    shown, more = (names, 0) if len(names) <= NAMED else (names[:NAMED], len(names) - NAMED)
-    if more:
-        return f"{', '.join(shown)} and {more} more"
-    return shown[0] if len(shown) == 1 else f"{', '.join(shown[:-1])} and {shown[-1]}"
-
-
-def add_folder(path: str | Path) -> Extension:
-    """Add an extension's folder (the folder of the manifest found from `path`) to your list,
-    extensions.toml, keeping the rest of the file as it is.  Returns the extension (it may have
-    an error; it is listed all the same).  Raises ValueError if there is no manifest, or if the
-    file cannot be read or changed safely."""
-    manifest = find_manifest(path)
-    if manifest is None:
-        raise ValueError(f"no {MANIFEST} in {Path(path).expanduser().resolve()} or above: is it an insthub "
-                         "extension's folder?")
-    paths = listed_folders()
-    if not any(Path(p).expanduser().resolve() == manifest.parent for p in paths):
-        _write_list([*paths, str(manifest.parent)])
-    return load(manifest, "added")
-
-
-def remove_folder(path: str | Path) -> list[str]:
-    """Take a folder off your list: as it is listed, or the folder of the manifest found from it
-    (from a folder inside it, or the manifest itself), as add_folder() finds it.  Returns what was
-    taken off, as it was listed.  Raises ValueError if neither is listed."""
-    folder = Path(path).expanduser().resolve()
-    manifest = find_manifest(folder) if folder.exists() else None
-    gone = {folder, manifest.parent if manifest else folder}
-    paths = listed_folders()
-    removed = [p for p in paths if Path(p).expanduser().resolve() in gone]
-    if not removed:
-        raise ValueError(f"{folder} is not in {user_file()}")
-    _write_list([p for p in paths if p not in removed])
-    return removed
-
-
-def _write_list(paths: list[str]) -> None:
-    try:
-        tomlfile.update(user_file(), {(): {"paths": paths}}, new_file=(
-            "# Folders of insthub extensions (docs/design.md#extensions).  Written by `insthub ext add` and "
-            "insthub gui; edit freely.\n"))
-    except (OSError, ValueError) as e:  # (OSError: it, or its folder, may not be written; it is another's link)
-        raise ValueError(f"{user_file()}: {getattr(e, 'strerror', None) or e}") from None
+    if len(names) > NAMED:
+        return f"{', '.join(names[:NAMED])} and {len(names) - NAMED} more"
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 # ---------------------------------------------------------------- starting a UI
@@ -843,10 +840,6 @@ def launch(ext: Extension, ui_name: str, device: str, address: str) -> inventory
 
 
 # ---------------------------------------------------------------- checking
-def _warn(message: str) -> None:
-    warnings.warn(message, ConfigWarning, stacklevel=2)
-
-
 def check(path: str | Path, import_: bool = False) -> list[str]:
     """What is wrong with an extension (its folder, or its manifest), or with the extensions of the
     devices of a server file (a .toml): one message per problem, none if all is well.  It reads,
@@ -1014,7 +1007,7 @@ def _import(ext: Extension) -> list[str]:
     devices would find no UI); a warning for each driver that brings in Qt, and for a class whose
     extension_version is not the manifest's version where its source does not say it plainly."""
     names = [(kind, item, key, name) for kind in _ADDS for item in getattr(ext, kind).values()
-             for key, name in item.loads()]  # (kind, item, key, name)
+             for key, name in item.loads()]
     if not names:
         return []
     report, stderr = service.ask_python(ext.python, _IMPORT, str(ext.path or ""),
@@ -1025,7 +1018,7 @@ def _import(ext: Extension) -> list[str]:
                 + (stderr.strip().splitlines() or ["it stopped without saying why"])[-1]]
     problems = []
     for (kind, item, key, name), got in zip(names, report, strict=True):
-        where, error, says = f"{ext.manifest}: [{kind}.{item.name}]", got["error"], got.get("says", {})
+        where, error, says = f"{ext.manifest}: [{kind}.{item.name}]", got["error"], got["says"]
         if key == "link_errors":
             if error:
                 problems.append(f"{where} link_errors: cannot load {name!r} with {ext.python}: {error}")
