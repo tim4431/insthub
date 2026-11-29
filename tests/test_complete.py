@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 import insthub
-from insthub import cli, complete, sim
+from insthub import cli, complete, complete_python, complete_toml, sim
 from insthub.complete import Item, Problem, PyContext, TomlContext
 
 HERE = Path(__file__).resolve().parent.parent
@@ -531,8 +531,8 @@ def test_a_line_that_opens_a_block_is_read_the_fast_way(monkeypatch):
     body = "".join(f"\n        x{i} = {i}" for i in range(40))
     text = "import insthub\n\n\ndef f():" + "".join(f"\n    for i in range({i}):{body}" for i in range(10))
     parsed = []
-    real = complete._parsed
-    monkeypatch.setattr(complete, "_parsed", lambda source: parsed.append(1) or real(source))
+    real = complete_python._parsed
+    monkeypatch.setattr(complete_python, "_parsed", lambda source: parsed.append(1) or real(source))
     src = complete.python_source(PyContext())
     pos = text.index("range(5):") + len("range(5):")
     src(text, pos, True)  # (the cursor at the end of a `for ...:` line: its block under it)
@@ -544,9 +544,9 @@ def test_a_line_that_opens_a_block_is_read_the_fast_way(monkeypatch):
 
 def test_a_key_typed_reads_only_its_own_line_and_a_new_context_reads_nothing_again(described, monkeypatch):
     scanned, read = [], []
-    scan, read_buffer = complete._scan, complete._read_buffer
-    monkeypatch.setattr(complete, "_scan", lambda text, i, *rest: scanned.append(i) or scan(text, i, *rest))
-    monkeypatch.setattr(complete, "_read_buffer", lambda *args: read.append(1) or read_buffer(*args))
+    scan, read_buffer = complete_python._scan, complete_python._read_buffer
+    monkeypatch.setattr(complete_python, "_scan", lambda text, i, *rest: scanned.append(i) or scan(text, i, *rest))
+    monkeypatch.setattr(complete_python, "_read_buffer", lambda *args: read.append(1) or read_buffer(*args))
     body = HEAD + '    synth = insthub.device("synth")\n    s = (1,\n         2)\n    t = """\n    """\n    '
     for typed in ("sy", "syn", "synt"):  # (keys on one line: what the lines above leave open is read once)
         assert at(complete.python_source(PyContext(devices=described)), body + typed + "|")[1][0] == "synth"
@@ -628,7 +628,7 @@ def test_a_toml_error_s_place_is_read_from_python_3_14_s_attributes_too():
     class Error(Exception):  # (as tomllib's of 3.14: msg, lineno, colno)
         msg, lineno, colno = "Invalid value", 2, 5
 
-    assert complete._toml_error("a = 1\nb = x\n", Error("Invalid value (at line 2, column 5)")) == \
+    assert complete_toml._toml_error("a = 1\nb = x\n", Error("Invalid value (at line 2, column 5)")) == \
         Problem(2, 4, None, "Invalid value")
 
 

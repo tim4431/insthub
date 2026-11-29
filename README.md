@@ -413,7 +413,8 @@ insthub/
   qt.py         helpers for Qt GUIs             viewer.py   the generic live viewer
   controls.py   a device's settings and commands, for the window and for panels
   editor.py     the window's code boxes: colours, line numbers, completions
-  complete.py   what they offer and underline (no Qt)
+  complete.py   what they offer and underline (no Qt): complete_python.py for Python,
+                complete_toml.py for TOML
   mcp.py        insthub mcp: the bus for AI agents
   render.py     results as JSON plus files and plots, for agents
   manager.py    insthub gui: the window (refreshing, navigation, actions), the tray icon
