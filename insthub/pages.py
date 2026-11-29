@@ -77,6 +77,7 @@ from .inventory import (
     routes,
     server_file,
     server_state,
+    toml_config,
 )
 from .qt import BINDING, QAction, QtCore, QtGui, QtWidgets, Signal
 
@@ -351,6 +352,8 @@ class _Header(QtWidgets.QWidget):
 class _Page(QtWidgets.QWidget):
     """A page: its header, then a body that scrolls (or, with scroll=False, fills the rest)."""
 
+    MARGINS = (28, 22, 28, 14)  #: around its header
+
     def __init__(self, title: str = "", back: str | None = None, on_back=None, scroll: bool = True):
         super().__init__()
         self.setObjectName("page")
@@ -360,7 +363,7 @@ class _Page(QtWidgets.QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
         self.top = top = QtWidgets.QVBoxLayout()  # (its margins: see RecipesPage)
-        top.setContentsMargins(28, 22, 28, 14)
+        top.setContentsMargins(*self.MARGINS)
         top.addWidget(self.header)
         outer.addLayout(top)
         if scroll:
@@ -373,18 +376,72 @@ class _Page(QtWidgets.QWidget):
             outer.addLayout(self.body, 1)
 
 
-def _sync_tiles(window: Manager, grid: ui.GridFlow, tiles: dict, s: Server, names: list[str], after=()) -> None:
-    """Keep one tile per device in `tiles` (name -> Tile), in the order of `names` (then `after`)."""
-    for name in [n for n in tiles if n not in names]:
-        tile = tiles.pop(name)
+def _sync_tiles(grid: ui.GridFlow, tiles: dict, keys: list, opened, menu, after=()) -> None:
+    """Keep one tile per key in `tiles` (key -> Tile), in the order of `keys` (then `after`): a click
+    on the tile made for a key calls opened(key), a right-click menu(key, pos)."""
+    for key in [k for k in tiles if k not in keys]:
+        tile = tiles.pop(key)
         grid.removeWidget(tile)
         tile.deleteLater()
-    for name in names:
-        if name not in tiles:
-            tile = tiles[name] = ui.Tile(parent=grid.parentWidget())
-            tile.clicked.connect(lambda key=s.key, name=name: window.open_device(key, name))
-            tile.menu_requested.connect(lambda pos, key=s.key, name=name: window.device_menu(key, name, pos))
-    grid.set_order([*(tiles[n] for n in names), *after])
+    for key in keys:
+        if key not in tiles:
+            tile = tiles[key] = ui.Tile(parent=grid.parentWidget())
+            tile.clicked.connect(lambda key=key: opened(key))
+            tile.menu_requested.connect(lambda pos, key=key: menu(key, pos))
+    grid.set_order([*(tiles[k] for k in keys), *after])
+
+
+def _links(label: QtWidgets.QLabel, on_link) -> QtWidgets.QLabel:
+    """A label whose text can be selected and whose links clicked: on_link(the link's href)."""
+    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
+                                  | Qt.TextInteractionFlag.LinksAccessibleByMouse)
+    label.linkActivated.connect(on_link)
+    return label
+
+
+def menu_action(menu: QtWidgets.QMenu, icon: str, text: str, slot, tip: str = "", enabled: bool = True) -> QAction:
+    """An item of a menu, as ui.button() makes a button: its icon and text, its tip, what it does."""
+    action = menu.addAction(ui.icon(icon), text)
+    action.setToolTip(tip)
+    action.setEnabled(enabled)
+    action.triggered.connect(lambda *_: slot())
+    return action
+
+
+def _more() -> tuple[QtWidgets.QPushButton, QtWidgets.QMenu]:
+    """The ⋯ button of a page's header, and its menu."""
+    button = ui.button("", "more", kind="ghost", tip="More")
+    button.setFixedWidth(38)
+    menu = QtWidgets.QMenu(button)
+    button.setMenu(menu)
+    return button, menu
+
+
+def _search(placeholder: str) -> QtWidgets.QLineEdit:
+    """The search field of a page of tiles, for its header."""
+    line = QtWidgets.QLineEdit()
+    line.setPlaceholderText(placeholder)
+    line.setClearButtonEnabled(True)
+    line.addAction(ui.icon("search", "muted"), QtWidgets.QLineEdit.ActionPosition.LeadingPosition)
+    line.setMinimumWidth(240)
+    return line
+
+
+def _clear(layout: QtWidgets.QLayout) -> None:
+    """Take every widget out of a layout, and delete it."""
+    while (item := layout.takeAt(0)) is not None:
+        if item.widget() is not None:
+            item.widget().hide()  # (at once: deleteLater waits for the event loop)
+            item.widget().deleteLater()
+
+
+def _tally(servers: list[Server]) -> tuple[int, int, int, int]:
+    """What the sidebar and the Devices page count: (devices, servers running, devices not
+    connected, devices paused)."""
+    described = [d for s in servers if s.probe for d in s.probe["devices"].values()]
+    return (sum(len(s.device_names()) for s in servers), sum(1 for s in servers if s.origin != "service"),
+            sum(1 for d in described if device_state(d)[0] == BAD),
+            sum(1 for d in described if d["status"].get("paused")))
 
 
 def _where(s: Server) -> str:
@@ -435,8 +492,9 @@ class _Section(QtWidgets.QWidget):
         self.outdated.setVisible(bool(s.outdated))
         self.outdated.setToolTip(outdated_text(s))
         self.detail.setText(_where(s))
-        names = s.device_names()
-        _sync_tiles(self.window, self.grid, self.tiles, s, names)
+        names, window = s.device_names(), self.window
+        _sync_tiles(self.grid, self.tiles, names, lambda name, key=s.key: window.open_device(key, name),
+                    lambda name, pos, key=s.key: window.device_menu(key, name, pos))
         shown = 0
         for name in names:
             tile = self.tiles[name]
@@ -495,11 +553,7 @@ class DevicesPage(_Page):
     def __init__(self, window: Manager):
         super().__init__("Devices")
         self.window = window
-        self.search = QtWidgets.QLineEdit()
-        self.search.setPlaceholderText("Search devices")
-        self.search.setClearButtonEnabled(True)
-        self.search.addAction(ui.icon("search", "muted"), QtWidgets.QLineEdit.ActionPosition.LeadingPosition)
-        self.search.setMinimumWidth(240)
+        self.search = _search("Search devices")
         self.search.textChanged.connect(lambda *_: window.render())
         self.header.actions.addWidget(self.search)
         self.header.actions.addWidget(window.add_button())
@@ -538,11 +592,8 @@ class DevicesPage(_Page):
         self.welcome.setVisible(scanned and not servers)
         self.nothing.setText(f"No device matches “{ui.esc(query)}”." if query else "")
         self.nothing.setVisible(bool(query) and not shown)
-        total = sum(len(s.device_names()) for s in servers)
-        broken = sum(1 for s in servers if s.probe for d in s.probe["devices"].values() if device_state(d)[0] == BAD)
-        running = sum(1 for s in servers if s.origin != "service")
+        total, running, broken, paused = _tally(servers)
         text = f"{_count(total, 'device')} on {_count(running, 'server')}" if scanned else "Looking for servers..."
-        paused = sum(1 for s in servers if s.probe for d in s.probe["devices"].values() if d["status"].get("paused"))
         if paused:
             text += f" · {paused} paused"
         if total and any(s.probe for s in servers):
@@ -571,19 +622,9 @@ class ServersPage(_Page):
         self.tiles: dict[str, ui.Tile] = {}
 
     def sync(self, servers: list[Server], scanned: bool) -> None:
-        keys = [s.key for s in servers]
-        for key in [k for k in self.tiles if k not in keys]:
-            tile = self.tiles.pop(key)
-            self.grid.removeWidget(tile)
-            tile.deleteLater()
+        _sync_tiles(self.grid, self.tiles, [s.key for s in servers], self.window.open_server, self.window.server_menu)
         for s in servers:
-            tile = self.tiles.get(s.key)
-            if tile is None:
-                tile = self.tiles[s.key] = ui.Tile(parent=self.grid_host)
-                tile.clicked.connect(lambda key=s.key: self.window.open_server(key))
-                tile.menu_requested.connect(lambda pos, key=s.key: self.window.server_menu(key, pos))
-            tile.set_view(server_view(s))
-        self.grid.set_order([self.tiles[k] for k in keys])
+            self.tiles[s.key].set_view(server_view(s))
         self.update_all.setVisible(any(self.window.update_plan(s) for s in servers))
         self.note.setText("" if servers or not scanned else
                           "No server is running, none is installed as a service, and devices.toml lists none. "
@@ -613,54 +654,43 @@ class ServerPage(_Page):
         self.stop = ui.button("Stop", "stop", tip="Stop the server; its devices close their instruments",
                               slot=self._stop)
         self.logs = ui.button("Logs", "logs", tip="What the server printed", slot=lambda: window.show_logs(self.server))
-        self.more = ui.button("", "more", kind="ghost", tip="More")
-        self.more.setFixedWidth(38)
-        menu = QtWidgets.QMenu(self.more)
-        self.add_device = menu.addAction(ui.icon("plus"), "Add a device...")
-        self.add_device.setToolTip("Another instrument in this server: written into its config, then it restarts")
-        self.add_device.triggered.connect(lambda *_: window.edit_config(self.server.key, add=True))
-        self.edit_file = menu.addAction(ui.icon("edit"), "Edit its config...")
-        self.edit_file.setToolTip("Change its devices and their settings here; the file's comments are kept")
-        self.edit_file.triggered.connect(lambda *_: window.edit_config(self.server.key))
-        self.open_file = menu.addAction(ui.icon("file"), "Open its config file")
-        self.open_file.setToolTip("All of it, as text, in a window of its own: in colour, with what it may hold "
-                                  "offered as you type")
-        self.open_file.triggered.connect(lambda *_: window.edit_file(server_file(self.server), kind="server"))
-        self.open_outside = menu.addAction(ui.icon("edit"), "Open in your editor")
-        self.open_outside.setToolTip("Its config file, in your text editor")
-        self.open_outside.triggered.connect(lambda *_: open_path(server_file(self.server)))
-        self.remove = menu.addAction(ui.icon("trash"), "Remove the service...")
-        self.remove.setToolTip("Stop it and no longer start it at login")
-        self.remove.triggered.connect(lambda *_: window.service_action(self.server, "remove"))
-        self.forget = menu.addAction(ui.icon("trash"), "Remove from devices.toml...")
-        self.forget.triggered.connect(lambda *_: window.forget_remote(self.server))
-        self.more.setMenu(menu)
+        self.more, menu = _more()
+        self.add_device = menu_action(menu, "plus", "Add a device...",
+                                      lambda: window.edit_config(self.server.key, add=True),
+                                      "Another instrument in this server: written into its config, then it restarts")
+        self.edit_file = menu_action(menu, "edit", "Edit its config...", lambda: window.edit_config(self.server.key),
+                                     "Change its devices and their settings here; the file's comments are kept")
+        self.open_file = menu_action(menu, "file", "Open its config file",
+                                     lambda: window.edit_file(server_file(self.server), kind="server"),
+                                     "All of it, as text, in a window of its own: in colour, with what it may hold "
+                                     "offered as you type")
+        self.open_outside = menu_action(menu, "edit", "Open in your editor",
+                                        lambda: open_path(server_file(self.server)),
+                                        "Its config file, in your text editor")
+        self.remove = menu_action(menu, "trash", "Remove the service...",
+                                  lambda: window.service_action(self.server, "remove"),
+                                  "Stop it and no longer start it at login")
+        self.forget = menu_action(menu, "trash", "Remove from devices.toml...",
+                                  lambda: window.forget_remote(self.server))
         for button in (self.start, self.restart, self.update_button, self.stop, self.logs, self.more):
             self.header.actions.addWidget(button)
 
         self.facts = _Facts()
         self.state = self.facts.row("State")
-        self.code = self.facts.row("Code")  #: shown while it runs older code than its folders hold
-        self.code.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
-                                          | Qt.TextInteractionFlag.LinksAccessibleByMouse)
-        self.code.linkActivated.connect(lambda link: window.update_servers([self.server]) if link == "update"
-                                        else self._restart())
+        #: shown while it runs older code than its folders hold
+        self.code = _links(self.facts.row("Code"),
+                           lambda link: window.update_servers([self.server]) if link == "update" else self._restart())
         self.process = self.facts.row("Process")
         self.reach = self.facts.row("Reached at")
         self.latency = self.facts.row("Answers in")
         self.service = self.facts.row("Service")
-        self.unit = self.facts.row("Unit")  #: shown while its service's unit is out of date, or was not checked
-        self.unit.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
-                                          | Qt.TextInteractionFlag.LinksAccessibleByMouse)
-        self.unit.linkActivated.connect(lambda *_: window.update_servers([self.server]))
+        #: shown while its service's unit is out of date, or was not checked
+        self.unit = _links(self.facts.row("Unit"), lambda *_: window.update_servers([self.server]))
         self.login = ui.Switch()
         self.login.toggled.connect(lambda on: window.set_login(self.server, bool(on)))
         self.login_row = self.facts.control_row("Starts at login", self.login)
         self.command = self.facts.row("Command")
-        self.file = self.facts.row("Config")
-        self.file.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
-                                          | Qt.TextInteractionFlag.LinksAccessibleByMouse)
-        self.file.linkActivated.connect(lambda *_: window.edit_config(self.server.key))
+        self.file = _links(self.facts.row("Config"), lambda *_: window.edit_config(self.server.key))
         self.devices = self.facts.row("Devices")
         self.body.addWidget(self.facts)
         self.devices_title = ui.label("Devices", "h2")
@@ -803,8 +833,9 @@ class ServerPage(_Page):
         self.forget.setVisible(s.origin == "remote" and bool(s.declared))  # (not one only [servers] names)
         self.more.setVisible(config is not None or bool(u) or s.origin == "remote")
 
-        names = s.device_names()
-        _sync_tiles(self.window, self.grid, self.tiles, s, names, after=[self.add_tile])
+        names, window = s.device_names(), self.window
+        _sync_tiles(self.grid, self.tiles, names, lambda name, key=s.key: window.open_device(key, name),
+                    lambda name, pos, key=s.key: window.device_menu(key, name, pos), after=[self.add_tile])
         for name in names:
             self.tiles[name].set_view(device_view(s, name, self.window.previews_on, server_shown=False))
             self.tiles[name].show()
@@ -975,29 +1006,6 @@ def _uses(r: recipes.Recipe) -> str:
     return "Uses " + " · ".join(parts)
 
 
-def _code_box(placeholder: str = "", wrap: bool = False, language: str | None = None,
-              gutter: bool = True) -> QtWidgets.QPlainTextEdit:
-    """A read-only box of monospace text: code in `language` ("python", "toml"; editor.CodeEdit: in
-    colour, with line numbers unless not `gutter`, editable once setReadOnly(False)), or else what a
-    program printed."""
-    if language is not None:
-        box = editor.CodeEdit(language, read_only=True, gutter=gutter)  # (it has the font, the corner...)
-        box.setPlaceholderText(placeholder)
-        box.setMinimumHeight(72)
-        return box
-    box = QtWidgets.QPlainTextEdit()
-    box.setProperty("role", "code")
-    box.setReadOnly(True)
-    box.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont))
-    if not wrap:
-        box.setLineWrapMode(QtWidgets.QPlainTextEdit.LineWrapMode.NoWrap)
-    box.setCornerWidget(QtWidgets.QWidget())  # (where the two scroll bars meet: the box's own background)
-    box.setUndoRedoEnabled(False)  # (nothing to undo; and no copy kept of what is cut from it)
-    box.setPlaceholderText(placeholder)
-    box.setMinimumHeight(72)
-    return box
-
-
 def _lines_high(box: QtWidgets.QPlainTextEdit, lines: int) -> int:
     """The height of a box that shows that many lines."""
     return box.fontMetrics().lineSpacing() * lines + 22
@@ -1071,17 +1079,7 @@ class _RecipeGroup(QtWidgets.QWidget):
 
     def sync(self, listed: list, query: str) -> int:
         """Show these recipes, those that match `query`; returns how many match."""
-        keys = [_key(r) for r in listed]
-        for key in [k for k in self.tiles if k not in keys]:
-            tile = self.tiles.pop(key)
-            self.grid.removeWidget(tile)
-            tile.deleteLater()
-        for key in keys:
-            if key not in self.tiles:
-                tile = self.tiles[key] = ui.Tile(parent=self.grid_host)
-                tile.clicked.connect(lambda key=key: self.owner.open_recipe(key))
-                tile.menu_requested.connect(lambda pos, key=key: self.owner.recipe_menu(key, pos))
-        self.grid.set_order([self.tiles[k] for k in keys])
+        _sync_tiles(self.grid, self.tiles, [_key(r) for r in listed], self.owner.open_recipe, self.owner.recipe_menu)
         shown = 0
         for r in listed:
             tile = self.tiles[_key(r)]
@@ -1247,10 +1245,7 @@ class _Params(QtWidgets.QFrame):
         self._for = key
         if self.isAncestorOf(QtWidgets.QApplication.focusWidget()):  # (not passed on as by Tab: no focus ring
             self.setFocus(Qt.FocusReason.OtherFocusReason)          # where it lands)
-        while (item := self.rows.takeAt(0)) is not None:
-            if item.widget() is not None:
-                item.widget().hide()  # at once: deleteLater waits for the event loop
-                item.widget().deleteLater()
+        _clear(self.rows)
         self.controls, self.more = {}, None
         for p in r.params.values():
             control = self.controls[p.name] = _Control(p, self._changed, self.submitted.emit)
@@ -1491,11 +1486,8 @@ class _Recipes(QtWidgets.QWidget):
         self._scrolled = 0  # where the tiles were scrolled to when a recipe was opened
 
         # the tiles
-        self.warning = ui.label("", wrap=True, select=True)  # the files that cannot be read
+        self.warning = _links(ui.label("", wrap=True), self._open_broken)  # the files that cannot be read
         self.warning.setTextFormat(Qt.TextFormat.RichText)
-        self.warning.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
-                                             | Qt.TextInteractionFlag.LinksAccessibleByMouse)
-        self.warning.linkActivated.connect(self._open_broken)
         self._broken: list = []  # (file, line) of each file the warning links to
         self.notice = QtWidgets.QFrame()
         self.notice.setProperty("notice", "bad")
@@ -1540,14 +1532,20 @@ class _Recipes(QtWidgets.QWidget):
         self.params.submitted.connect(self.run)
         self.code_caption = ui.label("Code", "small")
         self.code_caption.setTextFormat(Qt.TextFormat.RichText)
-        self.code = _code_box(language="python")
+        self.code = editor.CodeEdit("python", read_only=True)  # (in colour, numbered; editable once it may be)
         self.code.saveRequested.connect(self.save)
         self.code.dirtyChanged.connect(lambda *_: self._edited())
         self.code.set_source(self._completions)
         self.code.set_checker(self._problems)
         self.disk = _DiskBar(self.reload_code, self.keep_mine)  # (the file changed under edits not saved)
         self.output_caption = ui.label("Output", "small")
-        self.output = _code_box("What it prints, then what it returns, appears here.", wrap=True)
+        self.output = QtWidgets.QPlainTextEdit()  # (monospace, wrapped, to read)
+        self.output.setProperty("role", "code")
+        self.output.setReadOnly(True)
+        self.output.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont))
+        self.output.setCornerWidget(QtWidgets.QWidget())  # (where the two scroll bars meet: the box's own background)
+        self.output.setUndoRedoEnabled(False)  # (nothing to undo; and no copy kept of what is cut from it)
+        self.output.setPlaceholderText("What it prints, then what it returns, appears here.")
         for widget in (self.code, self.output):  # as tall as each other: as the room there is
             if not every:  # (on a device's page, as tall as CODE_LINES at most; the Recipes page: all it has)
                 widget.setMaximumHeight(_lines_high(widget, CODE_LINES))
@@ -1734,18 +1732,15 @@ class _Recipes(QtWidgets.QWidget):
             return None
         menu = QtWidgets.QMenu(self)
         needs = any(p.required for p in r.params.values())
-        run = menu.addAction(ui.icon("start"), "Run..." if needs else "Run")
-        run.setEnabled(r.error is None and not self.busy())
-        run.setToolTip("Open it to give what it needs" if needs else "Run it with its defaults")
-        run.triggered.connect(lambda *_: self._run_from_menu(key, needs))
-        here = menu.addAction(ui.icon("file"), "Open its file")
-        here.setToolTip("In a window of its own, at this recipe, to read and change it")
-        here.triggered.connect(lambda *_: self.edit_file(r.file, r.line))
-        outside = menu.addAction(ui.icon("edit"), "Open in your editor")
-        outside.setToolTip(f"{r.file.name if r.file else 'Its file'}, in your text editor")
-        outside.triggered.connect(lambda *_: self.open_file(r.file))
-        menu.addAction(ui.icon("copy"), "Copy the command that runs it").triggered.connect(
-            lambda *_: self.window.copy(f"insthub run {r.full_name}"))
+        menu_action(menu, "start", "Run..." if needs else "Run", lambda: self._run_from_menu(key, needs),
+                    "Open it to give what it needs" if needs else "Run it with its defaults",
+                    r.error is None and not self.busy())
+        menu_action(menu, "file", "Open its file", lambda: self.edit_file(r.file, r.line),
+                    "In a window of its own, at this recipe, to read and change it")
+        menu_action(menu, "edit", "Open in your editor", lambda: self.open_file(r.file),
+                    f"{r.file.name if r.file else 'Its file'}, in your text editor")
+        menu_action(menu, "copy", "Copy the command that runs it",
+                    lambda: self.window.copy(f"insthub run {r.full_name}"))
         menu.setToolTipsVisible(True)
         return menu
 
@@ -1922,18 +1917,7 @@ class _Recipes(QtWidgets.QWidget):
                     "The rest of the file stays as it is.", "Save over"):
                 return f"{name} changed on disk, and was not written over"
             stamp, span = read.stamp, read.recipe.span
-        try:
-            stamp = recipes.write_span(r.file, span[0], span[1], text, stamp)
-        except recipes.ChangedOnDisk as e:
-            self._keep_mine = False
-            self.disk.say(r.file, True)
-            return str(e)
-        except ValueError as e:
-            return str(e)
-        except OSError as e:
-            return _os_error_text(e)
-        self._saved(r, span[0], text, stamp)
-        return ""
+        return self._write(r, text, lambda: (span[0], recipes.write_span(r.file, span[0], span[1], text, stamp)))
 
     def _save_at_end(self, r: recipes.Recipe, text: str) -> str:
         """After Keep mine, the file has no recipe of that name now (renamed or deleted there): write
@@ -1945,8 +1929,14 @@ class _Recipes(QtWidgets.QWidget):
                 f"and it has no recipe {r.name} now.\n\nAdd your code at the end of {name}? The rest of the file "
                 "stays as it is.", "Add at the end"):
             return f"{name} has no recipe {r.name} now, and your code was not written"
-        try:  # (two blank lines, then the code: recipes.append_source)
-            first, stamp = recipes.append_source(r.file, text, recipes.stamp(r.file))
+        # (two blank lines, then the code: recipes.append_source)
+        return self._write(r, text, lambda: recipes.append_source(r.file, text, recipes.stamp(r.file)))
+
+    def _write(self, r: recipes.Recipe, text: str, write) -> str:
+        """Write the code into the file of `r`: write() returns (its first line there, the file's stamp
+        now), then the box holds it (_saved).  Why it is not written ("" if it is)."""
+        try:
+            first, stamp = write()
         except recipes.ChangedOnDisk as e:
             self._keep_mine = False
             self.disk.say(r.file, True)
@@ -2269,14 +2259,12 @@ class DevicePage(_Page):
         self.pause = ui.button("Pause", "pause", slot=self._pause_or_resume)
         self.live = ui.button("Live view", "live", tip="Live plots of its streams, in a window of their own",
                               slot=lambda: window.live_view(self.server, self.name))
-        self.more = ui.button("", "more", kind="ghost", tip="More")
-        self.more.setFixedWidth(38)
-        menu = QtWidgets.QMenu(self.more)
-        self.edit_file = menu.addAction(ui.icon("edit"), "Edit in its config...")
-        self.edit_file.setToolTip("Its driver, its arguments, whether it opens at start; the file's comments are kept")
-        self.edit_file.triggered.connect(lambda *_: window.edit_config(self.server.key, self.name))
-        menu.addAction(ui.icon("copy"), "Copy its name").triggered.connect(lambda *_: window.copy(self.name))
-        self.more.setMenu(menu)
+        self.more, menu = _more()
+        self.edit_file = menu_action(menu, "edit", "Edit in its config...",
+                                     lambda: window.edit_config(self.server.key, self.name),
+                                     "Its driver, its arguments, whether it opens at start; the file's comments are "
+                                     "kept")
+        menu_action(menu, "copy", "Copy its name", lambda: window.copy(self.name))
         self.ui_buttons = QtWidgets.QHBoxLayout()  # Open <title>, or Open with a menu of its UIs (see _show_uis)
         self.ui_buttons.setSpacing(8)
         self._uis_shown: tuple | None = None
@@ -2286,10 +2274,7 @@ class DevicePage(_Page):
         self.header.actions.addWidget(self.more)
 
         self.facts = _Facts()
-        self.instrument = self.facts.row("Instrument")
-        self.instrument.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
-                                                | Qt.TextInteractionFlag.LinksAccessibleByMouse)
-        self.instrument.linkActivated.connect(lambda *_: window.edit_config(self.server.key, self.name))
+        self.instrument = _links(self.facts.row("Instrument"), lambda *_: window.edit_config(self.server.key, self.name))
         self.activity = self.facts.row("Activity")
         self.requests = self.facts.row("Requests")
         self.via = self.facts.row("Server")
@@ -2350,10 +2335,7 @@ class DevicePage(_Page):
         ext, uis, why = self.window.device_uis(s, name) or (None, [], None)
         if (s.key, name, ext, uis) != self._uis_shown:
             self._uis_shown = (s.key, name, ext, uis)
-            while self.ui_buttons.count():
-                button = self.ui_buttons.takeAt(0).widget()
-                button.hide()  # (at once: deleteLater waits for the event loop)
-                button.deleteLater()
+            _clear(self.ui_buttons)
             if len(uis) == 1:
                 self.ui_buttons.addWidget(ui.button(f"Open {uis[0].title}", "window",
                                                     slot=lambda: self.window.open_ui(self.server, self.name, ext,
@@ -2363,9 +2345,8 @@ class DevicePage(_Page):
                 menu = QtWidgets.QMenu(button)
                 menu.setToolTipsVisible(True)
                 for u in uis:
-                    action = menu.addAction(ui.icon("window"), u.title)
-                    action.setToolTip(f"Its {u.kind}, in a window of its own")
-                    action.triggered.connect(lambda *_, u=u: self.window.open_ui(self.server, self.name, ext, u))
+                    menu_action(menu, "window", u.title, lambda u=u: self.window.open_ui(self.server, self.name, ext, u),
+                                f"Its {u.kind}, in a window of its own")
                 button.setMenu(menu)
                 self.ui_buttons.addWidget(button)
         can, why_not = self.window.can_open(s)
@@ -2391,9 +2372,8 @@ class DevicePage(_Page):
         about = [x for x in ((d.get("address"), d.get("description") or d.get("doc")) if d else ()) if x]
         h.subtitle.setText(" · ".join([what, *(ui.esc(x) for x in about)]))
         f = self.facts
-        config = server_file(s)
-        editable = config is not None and config.suffix == ".toml"
-        fix = f" &nbsp;<a href='edit'>Edit in {ui.esc(config.name)}...</a>" if editable and status == BAD else ""
+        config = toml_config(s)
+        fix = f" &nbsp;<a href='edit'>Edit in {ui.esc(config.name)}...</a>" if config is not None and status == BAD else ""
         f.show_row(self.instrument, _badge(status, sentence) + fix)
         reachable = d is not None
         if d:
@@ -2443,8 +2423,8 @@ class DevicePage(_Page):
         self.live.setToolTip("Live plots of its streams, in a window of their own" if live_ok else why)
         ui.restyle(self.pause, kind="primary" if paused else None)  # a paused device stands out: Resume
         self.pause.setIcon(ui.icon("start" if paused else "pause", "on_accent" if paused else None))
-        self.edit_file.setVisible(editable)
-        if editable:
+        self.edit_file.setVisible(config is not None)
+        if config is not None:
             self.edit_file.setText(f"Edit in {config.name}...")
 
         preview = s.previews.get(name) if self.window.previews_on else None
@@ -2561,11 +2541,7 @@ class RecipesPage(_Page):
     def __init__(self, window: Manager):
         super().__init__("Recipes", scroll=False)
         self.window = window
-        self.search = QtWidgets.QLineEdit()
-        self.search.setPlaceholderText("Search recipes")
-        self.search.setClearButtonEnabled(True)
-        self.search.addAction(ui.icon("search", "muted"), QtWidgets.QLineEdit.ActionPosition.LeadingPosition)
-        self.search.setMinimumWidth(240)
+        self.search = _search("Search recipes")
         self.new_button = ui.button("New recipe file...", "plus", slot=self.new_file,
                                     tip=f"A .py file in your recipes folder, {recipes.folder()}, opened here to write "
                                         "recipes in")
@@ -2583,7 +2559,7 @@ class RecipesPage(_Page):
     def _opened(self, recipe: bool) -> None:
         """A recipe opened (its own header, with the way back, takes this one's place) or closed."""
         self.header.setVisible(not recipe)
-        self.top.setContentsMargins(28, 18 if recipe else 22, 28, 0 if recipe else 14)
+        self.top.setContentsMargins(*((28, 18, 28, 0) if recipe else self.MARGINS))
 
     def sync(self, found: tuple | None) -> None:
         """Show every recipe, as recipes.available() found them (None: not known yet)."""
@@ -2936,10 +2912,7 @@ class SettingsPage(_Page):
 
     def _show_extensions(self, found: list) -> None:
         """A row per extension: what it is, where it was found, and what is wrong with it."""
-        while self.ext_rows.count():
-            row = self.ext_rows.takeAt(0).widget()
-            row.hide()  # (at once: deleteLater waits for the event loop)
-            row.deleteLater()
+        _clear(self.ext_rows)
         for ext in found:
             kind, _, name = ext.source.partition(":")
             where = {"insthub": "comes with insthub", "added": "in your list", "service": f"used by the service {name}",
@@ -3037,18 +3010,14 @@ class Sidebar(QtWidgets.QWidget):
 
     def sync(self, servers: list[Server], agents: int, scanned: bool, outdated: list[str] = ()) -> None:
         """Show the counts and what is wrong; `outdated`: why this window runs older code, if it does."""
-        total = sum(len(s.device_names()) for s in servers)
-        broken_devices = sum(1 for s in servers if s.probe for d in s.probe["devices"].values()
-                             if device_state(d)[0] == BAD)
+        total, running, broken_devices, paused = _tally(servers)
         broken_servers = sum(1 for s in servers if server_state(s)[0] == BAD)
         self.nav["devices"].set_count(str(total) if scanned else "", alert=bool(broken_devices))
         self.nav["servers"].set_count(str(len(servers)) if scanned else "", alert=bool(broken_servers))
         self.nav["agents"].set_count(str(agents) if agents else "")
-        running = sum(1 for s in servers if s.origin != "service")
         lines = [f"{_count(running, 'server')} · {_count(total, 'device')}"]
         if agents:
             lines.append(f"{_count(agents, 'AI agent')} connected")
-        paused = sum(1 for s in servers if s.probe for d in s.probe["devices"].values() if d["status"].get("paused"))
         if paused:
             lines.append(_badge(PAUSED, f"{paused} paused"))
         if broken_devices:
@@ -3123,11 +3092,8 @@ class FileEditor(QtWidgets.QDialog):
         self.code.setAccessibleName(path.name)
         self.code.saveRequested.connect(self.save)
         self.code.dirtyChanged.connect(lambda *_: self._edited())
-        self.problems = ui.label("", "small", wrap=True)  # (a link per problem: a click goes there)
-        self.problems.setTextFormat(Qt.TextFormat.RichText)
-        self.problems.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse
-                                              | Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.problems.linkActivated.connect(self._go_to_problem)
+        self.problems = _links(ui.label("", "small", wrap=True), self._go_to_problem)  # (a link per problem: a click
+        self.problems.setTextFormat(Qt.TextFormat.RichText)                              # goes there)
         self.problems.hide()
         self.status = ui.label("", "small", wrap=True, select=True)
         self.close_button = ui.button("Close", tip="Close this window (it asks first about changes not saved)",

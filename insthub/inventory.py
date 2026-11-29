@@ -14,6 +14,7 @@ that may block) or with what they returned (everything else), and shows it.
     spawn(), Launched    starting a server or a window for a device in the background, its output
                          in a log file (server_log, ui_log); what it said if it failed
     server_file(), server_python()  the file a server runs, and the Python it runs in
+    toml_config()    that file when it is a .toml config, which the window can change
 """
 from __future__ import annotations
 
@@ -38,7 +39,7 @@ from .device import busy_with, summarize
 from .errors import BusError
 
 PROBE_TIMEOUT = 3.0  #: seconds a server may take to answer before it is shown as unreachable
-ACTION_TIMEOUT = 120.0
+ACTION_TIMEOUT = 120.0  #: seconds the window waits for what you asked a device to do (a command, a value set)
 PREVIEW_POINTS = 160  #: a trace preview keeps the lowest and highest value of this many slices
 PREVIEW_PIXELS = 160  #: the long side of an image preview
 PREVIEW_LIMIT = 4_000_000  #: elements; a larger frame gets no preview (over TCP: an eighth of it)
@@ -100,7 +101,8 @@ class Backend:
         sock = getattr(transport, "_sock", None)
         if sock is not None and sock.family != getattr(socket, "AF_UNIX", None):
             try:
-                own = "%s:%s" % sock.getsockname()[:2]
+                host, port = sock.getsockname()[:2]
+                own = f"{host}:{port}"
             except OSError:
                 pass
         clients = None if "clients" not in info else []  # None: a server older than this window
@@ -353,6 +355,13 @@ def server_file(s: Server) -> Path | None:
         return None
     path = Path(arg) if os.path.isabs(arg) or cwd is None else Path(cwd) / arg
     return path if path.is_file() else None
+
+
+def toml_config(s: Server) -> Path | None:
+    """The .toml config a server runs, which the window can change (server_file); None for a .py
+    script, or when the file is not known."""
+    path = server_file(s)
+    return path if path is not None and path.suffix == ".toml" else None
 
 
 # ---------------------------------------------------------------- previews (worker threads)

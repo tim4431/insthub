@@ -88,12 +88,12 @@ from .inventory import (
     paused_by,
     paused_here,
     preview_stream,
-    server_file,
     server_log,
     server_state,
     spawn,
     tail,
     terminate,
+    toml_config,
     ui_log,
 )
 from .qt import BINDING, QAction, QtCore, QtGui, QtWidgets, application, deliver, run
@@ -103,10 +103,9 @@ HIDDEN_REFRESH_MS = 3000  #: while only the tray icon is watching
 HISTORY = 90  #: the values the preview of a number remembers
 UIS_FRESH = 30.0  #: seconds what a device's extension offers is believed before it is looked up again
 RECIPES_FRESH = 3.0  #: seconds the recipes read from their files are believed (reading again is cheap)
+STARTED_MS = 800  #: after a server is started here, the next look for it, sooner than the timer's
 
 _ORIGIN_ORDER = {"local": 0, "service": 1, "remote": 2}
-_PAGE_NAMES = {"devices": "Devices", "servers": "Servers", "recipes": "Recipes", "agents": "AI agents",
-               "settings": "Settings"}
 Qt = QtCore.Qt
 
 
@@ -389,25 +388,19 @@ class Manager(QtWidgets.QMainWindow):
     def _build_add_menu(self) -> None:
         menu = self.add_menu = QtWidgets.QMenu(self)
         menu.setToolTipsVisible(True)
-
-        def item(icon, text, tip, slot):
-            action = menu.addAction(ui.icon(icon), text)
-            action.setToolTip(tip)
-            action.triggered.connect(lambda *_: slot())
-            return action
-
-        item("plus", "New server...", "Choose drivers for your instruments; insthub writes the config file and "
-             "starts the server", self.new_server_dialog)
-        item("chip", "Add a device to a server...", "Another instrument in a server that runs from a .toml config: "
-             "written into it, then the server restarts", self.add_device_dialog)
-        self.add_service = item("servers", "Keep a server running...", "Run an existing .toml config or .py "
-                                "server in the background, at login or only when you start it (systemd user "
-                                "service)", self.add_service_dialog)
-        item("globe", "Devices on another computer...", "Ask a server on another computer which devices it has "
-             "and list them in devices.toml", self.remote_dialog)
+        item = pages.menu_action
+        item(menu, "plus", "New server...", self.new_server_dialog, "Choose drivers for your instruments; insthub "
+             "writes the config file and starts the server")
+        item(menu, "chip", "Add a device to a server...", self.add_device_dialog, "Another instrument in a server "
+             "that runs from a .toml config: written into it, then the server restarts")
+        self.add_service = item(menu, "servers", "Keep a server running...", self.add_service_dialog, "Run an "
+                                "existing .toml config or .py server in the background, at login or only when you "
+                                "start it (systemd user service)")
+        item(menu, "globe", "Devices on another computer...", self.remote_dialog, "Ask a server on another computer "
+             "which devices it has and list them in devices.toml")
         menu.addSeparator()
-        self.add_sim = item("live", "Simulated instruments", "Start insthub sim: a scope, a generator, a camera and "
-                            "a spectrum analyzer, without hardware", self.start_simulator)
+        self.add_sim = item(menu, "live", "Simulated instruments", self.start_simulator, "Start insthub sim: a scope, "
+                            "a generator, a camera and a spectrum analyzer, without hardware")
 
     def add_button(self) -> QtWidgets.QPushButton:
         button = ui.button("Add", "plus", kind="primary", tip="A new server, a background service, or devices on "
@@ -457,7 +450,7 @@ class Manager(QtWidgets.QMainWindow):
                  "Too large a frame to preview" if big else st["doc"] or "")
 
     def preview_menu(self, s: Server, name: str, pos) -> None:
-        if s is None or not self.previews_on:
+        if not self.previews_on:
             return
         menu = QtWidgets.QMenu(self)
         self.add_preview_choices(menu, s, name)
@@ -732,19 +725,20 @@ class Manager(QtWidgets.QMainWindow):
                 s.name = result["info"].get("server") or s.name
             self._look_up_uis(s)  # its devices' UIs found out before a right-click on a tile asks for them
             self._fetch_previews(s)
-            self._changed(s)
+            self._changed()
 
         def failed(exc):
             s.probing = False
             if self.servers.get(s.key) is not s:
                 return
             s.probe, s.error, s.rates = None, str(exc) or type(exc).__name__, {}
-            self._changed(s)
+            self._changed()
 
         self.submit(self.probes, ask, done, failed)
 
     def _fetch_previews(self, s: Server) -> None:
-        """Fetch the last frame of each device's first stream, where a new one was published."""
+        """Fetch the last frame of the stream each device's preview shows (preview_stream), where a new
+        one was published."""
         if not self.previews_on or not self.isVisible() or not s.address or not s.probe:
             return
         limit = _preview_limit(s)
@@ -771,7 +765,7 @@ class Manager(QtWidgets.QMainWindow):
                 s.previews[name] = ui.Preview(kind, _qimage(data) if kind == "image" else data, unit, stream,
                                               stamp, history)
                 s.shown[name] = (stream, seq)
-                self._changed(s, health=False)
+                self._changed(health=False)
 
             def failed(exc, name=name):
                 s.fetching.discard(name)
@@ -779,7 +773,7 @@ class Manager(QtWidgets.QMainWindow):
             self.submit(self.probes, lambda a=s.address, n=name, st=stream: self.backend.latest(a, n, st),
                         done, failed)
 
-    def _changed(self, s: Server, health: bool = True) -> None:
+    def _changed(self, health: bool = True) -> None:
         self.render()
         if health:
             self._watch_health()
@@ -856,7 +850,7 @@ class Manager(QtWidgets.QMainWindow):
         (`ask`, `why`: see _go; `why` is "go to <its name>" unless given)."""
         page = {"devices": self.devices_page, "servers": self.servers_page, "recipes": self.recipes_page,
                 "agents": self.agents_page, "settings": self.settings_page}[name]
-        if not self._go(page, name, None, why or f"go to {_PAGE_NAMES.get(name, name)}", ask):
+        if not self._go(page, name, None, why or f"go to {self.sidebar.nav[name].text()}", ask):
             return
         if name == "recipes":
             self._recipes_at = -math.inf  # (read again now: you may have just written one)
@@ -932,37 +926,33 @@ class Manager(QtWidgets.QMainWindow):
         paused = bool(d and d["status"].get("paused"))
         menu = QtWidgets.QMenu(self)
         menu.setToolTipsVisible(True)
-
-        def item(icon, text, slot, enabled=True, tip=""):
-            action = menu.addAction(ui.icon(icon), text)
-            action.setEnabled(enabled)
-            action.setToolTip(tip)
-            action.triggered.connect(lambda *_: slot())
-
-        item("forward", "Open", lambda: self.open_device(key, name))
+        item = pages.menu_action
+        item(menu, "forward", "Open", lambda: self.open_device(key, name))
         live_ok, why = self.can_view(s, d)
-        item("live", "Live view", lambda: self.live_view(s, name), live_ok, why)
+        item(menu, "live", "Live view", lambda: self.live_view(s, name), why, live_ok)
         ext, uis, _ = self.device_uis(s, name) or (None, [], None)
         open_ok, why = self.can_open(s)
         for ui_ in uis:
-            item("window", f"Open {ui_.title}", lambda ui_=ui_: self.open_ui(s, name, ext, ui_), open_ok,
-                 why or f"Its extension's {ui_.kind}, in a window of its own")
+            item(menu, "window", f"Open {ui_.title}", lambda ui_=ui_: self.open_ui(s, name, ext, ui_),
+                 why or f"Its extension's {ui_.kind}, in a window of its own", open_ok)
         if self.previews_on and d and sum(n != "state" for n in d["streams"]) > 1:
             self.add_preview_choices(menu.addMenu(ui.icon("live"), "Preview shows"), s, name)
         menu.addSeparator()
         can_pause, why = self.can_pause(d)
         if paused:
-            item("start", "Resume", lambda: self.device_action(s, name, "$resume"), tip=pages.RESUME_TIP)
+            item(menu, "start", "Resume", lambda: self.device_action(s, name, "$resume"), pages.RESUME_TIP)
         else:
-            item("pause", "Pause", lambda: self.device_action(s, name, "$pause"), can_pause, why or pages.PAUSE_TIP)
-        item("power", "Connect now", lambda: self.device_action(s, name, "$open"),
-             d is not None and not connected and not paused)
-        item("release", "Release", lambda: self.device_action(s, name, "$release"), connected, pages.RELEASE_TIP)
+            item(menu, "pause", "Pause", lambda: self.device_action(s, name, "$pause"), why or pages.PAUSE_TIP,
+                 can_pause)
+        item(menu, "power", "Connect now", lambda: self.device_action(s, name, "$open"),
+             enabled=d is not None and not connected and not paused)
+        item(menu, "release", "Release", lambda: self.device_action(s, name, "$release"), pages.RELEASE_TIP,
+             connected)
         menu.addSeparator()
-        config = server_file(s)
-        if config is not None and config.suffix == ".toml":
-            item("edit", f"Edit in {config.name}...", lambda: self.edit_config(key, name))
-        item("copy", "Copy its name", lambda: self.copy(name))
+        config = toml_config(s)
+        if config is not None:
+            item(menu, "edit", f"Edit in {config.name}...", lambda: self.edit_config(key, name))
+        item(menu, "copy", "Copy its name", lambda: self.copy(name))
         menu.exec(pos)
 
     def server_menu(self, key: str, pos) -> None:
@@ -970,26 +960,25 @@ class Manager(QtWidgets.QMainWindow):
         if s is None:
             return
         menu = QtWidgets.QMenu(self)
-        menu.addAction(ui.icon("forward"), "Open").triggered.connect(lambda *_: self.open_server(key))
+        item = pages.menu_action
+        item(menu, "forward", "Open", lambda: self.open_server(key))
         running, u = s.origin == "local", s.service
         if u and not running:
-            menu.addAction(ui.icon("start"), "Start").triggered.connect(lambda *_: self.service_action(s, "start"))
+            item(menu, "start", "Start", lambda: self.service_action(s, "start"))
         if running and (u or self.started_here(s.pid)):  # a service, or a server this window started
-            menu.addAction(ui.icon("refresh"), "Restart").triggered.connect(
-                lambda *_: self.restart_server(s, ask=True))
+            item(menu, "refresh", "Restart", lambda: self.restart_server(s, ask=True))
         if self.update_plan(s):
-            menu.addAction(ui.icon("up"), "Update").triggered.connect(lambda *_: self.update_servers([s]))
+            item(menu, "up", "Update", lambda: self.update_servers([s]))
         if u and running:
-            menu.addAction(ui.icon("stop"), "Stop").triggered.connect(lambda *_: self.service_action(s, "stop"))
+            item(menu, "stop", "Stop", lambda: self.service_action(s, "stop"))
         elif running and s.pid and s.pid != os.getpid():
-            menu.addAction(ui.icon("stop"), "Stop").triggered.connect(lambda *_: self.stop_server(s))
+            item(menu, "stop", "Stop", lambda: self.stop_server(s))
         if self.log_source(s):
-            menu.addAction(ui.icon("logs"), "Logs").triggered.connect(lambda *_: self.show_logs(s))
-        config = server_file(s)
-        if config is not None and config.suffix == ".toml":
+            item(menu, "logs", "Logs", lambda: self.show_logs(s))
+        config = toml_config(s)
+        if config is not None:
             menu.addSeparator()
-            menu.addAction(ui.icon("edit"), f"Edit {config.name}...").triggered.connect(
-                lambda *_: self.edit_config(key))
+            item(menu, "edit", f"Edit {config.name}...", lambda: self.edit_config(key))
         menu.exec(pos)
 
     # -- managing ------------------------------------------------------------
@@ -1054,8 +1043,8 @@ class Manager(QtWidgets.QMainWindow):
             return False, "Only for servers in other programs"
         return True, ""
 
-    def can_view(self, s: Server, d: dict | None = None) -> tuple[bool, str]:
-        """Whether Live view makes sense, and if not, why (with `d`: for this device)."""
+    def can_view(self, s: Server, d: dict | None) -> tuple[bool, str]:
+        """Whether Live view makes sense for device `d` (None: its server does not answer), and if not, why."""
         reachable, why = self.can_open(s)
         if not reachable:
             return False, why
@@ -1091,19 +1080,14 @@ class Manager(QtWidgets.QMainWindow):
         _, extension_of, found = self._uis.get(s.address, (None, {}, {}))
         return found.get(device) if extension_of.get(device) == wanted else None
 
-    @staticmethod
-    def _with_extensions(s: Server) -> dict[str, dict]:
-        """The devices of a server that name an extension (name -> what it said about itself)."""
-        devices = s.probe["devices"] if s.probe else {}
-        return {name: d for name, d in devices.items() if extensions.named(d)}
-
     def _look_up_uis(self, s: Server) -> None:
         """Find out on a worker what the devices of a server that name an extension can open here
         (extensions.server_uis: it reads manifests and the registry, and may ask systemd), for all of
         them at once: unless that was found out for the same devices and extensions less than
         UIS_FRESH seconds ago (manifests and your list of extensions change), or is under way.
         What was known stays on show meanwhile; the window renders again if anything changed."""
-        address, devices = s.address, self._with_extensions(s)
+        address = s.address
+        devices = {name: d for name, d in (s.probe["devices"] if s.probe else {}).items() if extensions.named(d)}
         extension_of = {name: d["extension"] for name, d in devices.items()}
         asked, known, _ = self._uis.get(address, (-math.inf, None, {}))
         if not devices or address in self._uis_asking or (
@@ -1355,7 +1339,7 @@ class Manager(QtWidgets.QMainWindow):
             return
         self._spawned.append(proc)
         self.say(f"Starting {name}...", 4000)
-        QtCore.QTimer.singleShot(800, self.refresh)
+        QtCore.QTimer.singleShot(STARTED_MS, self.refresh)
 
     def restart_server(self, s: Server, after: str = "", ask: bool = False, name: str | None = None) -> None:
         """Start a server again, to use a changed config: its service, or one this window started.
@@ -1399,7 +1383,7 @@ class Manager(QtWidgets.QMainWindow):
             self._spawned.append(new)
             mark["proc"] = new
             self.say(f"{done}{name} restarted", 5000)
-            QtCore.QTimer.singleShot(800, self.refresh)
+            QtCore.QTimer.singleShot(STARTED_MS, self.refresh)
 
         def failed(exc):
             self.say(f"Cannot restart {name}: {ui.error_text(exc)}", 8000)
@@ -1514,7 +1498,7 @@ class Manager(QtWidgets.QMainWindow):
 
     def add_device_dialog(self) -> None:
         """Add a device to a server that runs from a .toml config (which one, if there are several)."""
-        editable = [(s, f) for s in self._ordered() if (f := server_file(s)) is not None and f.suffix == ".toml"]
+        editable = [(s, f) for s in self._ordered() if (f := toml_config(s)) is not None]
         if not editable:
             QtWidgets.QMessageBox.information(
                 self, "Add a device", "No server here runs from a .toml config file that this window can change "
@@ -1533,8 +1517,8 @@ class Manager(QtWidgets.QMainWindow):
         """Change a server's config file in the window (its comments are kept); `add`: with a new
         device in it already, to fill in."""
         s = self.servers.get(key)
-        path = server_file(s) if s is not None else None
-        if path is None or path.suffix != ".toml":
+        path = toml_config(s) if s is not None else None
+        if path is None:
             self.say("Its server does not run from a .toml config file that this computer can open", 6000)
             return
         try:
