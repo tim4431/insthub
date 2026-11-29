@@ -393,7 +393,7 @@ four layers, each knowing only the ones below it (an arrow means "uses"):
 
 ```mermaid
 flowchart TB
-    manager["<b>manager.py</b><br/>the window: refresh loop, navigation, actions, tray icon, main()"]
+    manager["<b>manager.py</b><br/>the window: refresh loop, navigation, actions, main()<br/>(its tray icon: systray.py)"]
     pages["<b>pages.py</b><br/>what each page shows<br/>(recipes: cookbook.py; a file's window: file_window.py)"]
     controls["<b>controls.py</b><br/>a device's settings and commands<br/>(panels embed them too)"]
     forms["<b>forms.py</b><br/>the dialogs that set things up"]

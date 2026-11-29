@@ -38,6 +38,7 @@ from insthub import (  # noqa: E402
     registry,
     service,
     sim,
+    systray,
 )
 from insthub import widgets as ui  # noqa: E402
 
@@ -1844,7 +1845,7 @@ def test_tray_icon_is_a_status_light():
     qt.application()
 
     def pixel(status, x, y):
-        return qt.QtGui.QColor(manager._tray_icon(status).pixmap(32, 32).toImage().pixel(x, y))
+        return qt.QtGui.QColor(systray._tray_icon(status).pixmap(32, 32).toImage().pixel(x, y))
 
     assert pixel(None, 16, 16).lightness() > 200                         # the hub: white, like the top bar's icons
     assert pixel("good", 25, 25).name() == "#33d17a" and pixel("bad", 25, 25).name() == "#ed333b"
@@ -3029,7 +3030,7 @@ def test_a_second_start_hands_the_window_its_activation_token(monkeypatch):
     qt.application()
     first = manager._single_instance(tray_only=False)
     held, shown = [], []
-    monkeypatch.setattr(manager, "_set_activation_token", held.append)
+    monkeypatch.setattr(systray, "_set_activation_token", held.append)
     manager._answer_knocks(first, types.SimpleNamespace(bring_up=lambda: shown.append(list(held))))
     try:
         monkeypatch.setenv("XDG_ACTIVATION_TOKEN", "from-the-dock")
@@ -3431,11 +3432,11 @@ def test_quit_in_the_tray_menu_gives_back_the_desktops_activation_token(tray_win
     handle, activated, ended = window.windowHandle(), [], []
     monkeypatch.setattr(handle, "requestActivate", lambda: activated.append(window.isVisible()))
     monkeypatch.setattr(qt.application(), "quit", lambda: ended.append(True))
-    monkeypatch.setattr(manager, "_activation_token", lambda: "from-the-tray")
+    monkeypatch.setattr(systray, "_activation_token", lambda: "from-the-tray")
     window.quit()
     assert activated == [True] and not ended  # while the window was still shown; the end comes next
     assert spin(2, lambda: ended)
-    monkeypatch.setattr(manager, "_activation_token", lambda: "")
+    monkeypatch.setattr(systray, "_activation_token", lambda: "")
     assert not window.use_activation_token()  # (none handed: nothing to give back)
 
 
@@ -3480,14 +3481,14 @@ def test_quit_hidden_in_the_tray_gives_the_token_back_through_a_window_of_a_pixe
     window = tray_window  # (never shown)
     ended = []
     monkeypatch.setattr(qt.application(), "quit", lambda: ended.append(True))
-    monkeypatch.setattr(manager, "_activation_token", lambda: "from-the-tray")
+    monkeypatch.setattr(systray, "_activation_token", lambda: "from-the-tray")
     blanks = lambda: [w for w in qt.QtWidgets.QApplication.topLevelWidgets()
                       if w.isVisible() and w.size() == qt.QtCore.QSize(1, 1)]
     window.quit()
     assert len(blanks()) == 1 and not ended
     assert spin(2, lambda: ended) and not blanks()
     handed = []
-    monkeypatch.setattr(manager, "_hand_back_token", lambda: handed.append(True))
+    monkeypatch.setattr(systray, "_hand_back_token", lambda: handed.append(True))
     actions = {action.text(): action for action in window.tray.menu.actions()}
     actions["Notify me when something breaks"].trigger()
     assert handed == [True]
