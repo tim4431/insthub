@@ -442,7 +442,8 @@ sequenceDiagram
     G->>G: render(): the sidebar and the page on show
 ```
 
-- **A tile's preview** is the last frame of the device's first stream, fetched
+- **A tile's preview** is the last frame of a stream of the device (one that
+  publishes, or the one chosen with a right-click on it), fetched
   with `$latest`. That is no subscription: a device that only reads out while
   somebody watches (`self.subscribers("ch1")`) stays idle, and the window is
   not counted among its watchers.
