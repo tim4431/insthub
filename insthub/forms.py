@@ -45,6 +45,8 @@ from .qt import QtCore, QtGui, QtWidgets
 Qt = QtCore.Qt
 
 _DRIVER, _OFFER = Qt.ItemDataRole.UserRole, Qt.ItemDataRole.UserRole + 1  #: what an entry of _Offers holds
+_MARGINS = (22, 20, 22, 18)  #: around a dialog's content
+_PREVIEW_WIDTH = 400  #: of ServerDialog's file preview
 
 
 class _Offers(QtGui.QStandardItemModel):
@@ -469,7 +471,7 @@ class ServerDialog(QtWidgets.QDialog):
         bottom.addWidget(cancel)
         bottom.addWidget(self.create)
         outer = QtWidgets.QVBoxLayout(self)
-        outer.setContentsMargins(22, 20, 22, 18)
+        outer.setContentsMargins(*_MARGINS)
         outer.setSpacing(14)
         outer.addWidget(ui.label(title, "h1"))
         outer.addWidget(ui.label(
@@ -656,7 +658,7 @@ class ServerDialog(QtWidgets.QDialog):
         file_side.addWidget(self.problem)
         preview_side = QtWidgets.QWidget()
         preview_side.setLayout(file_side)
-        preview_side.setFixedWidth(400)
+        preview_side.setFixedWidth(_PREVIEW_WIDTH)
         return preview_side
 
     def _fill_then(self) -> None:
@@ -1077,7 +1079,8 @@ class ServerDialog(QtWidgets.QDialog):
     def _update(self, *_) -> None:
         self.port.setVisible(self.reach.currentData() != LOCAL)
         path = str(self.path())
-        self.file_label.setText(self.file_label.fontMetrics().elidedText(path, Qt.TextElideMode.ElideMiddle, 390))
+        metrics = self.file_label.fontMetrics()
+        self.file_label.setText(metrics.elidedText(path, Qt.TextElideMode.ElideMiddle, _PREVIEW_WIDTH - 10))
         self.file_label.setToolTip(path)
         d = self.current()
         self.open_hint.setText("" if d is None else "lazy: opened on first use" if d.lazy else "")
@@ -1215,7 +1218,7 @@ class ServiceDialog(QtWidgets.QDialog):
         bottom.addWidget(ui.button("Cancel", slot=self.reject))
         bottom.addWidget(self.install)
         box = QtWidgets.QVBoxLayout(self)
-        box.setContentsMargins(22, 20, 22, 18)
+        box.setContentsMargins(*_MARGINS)
         box.setSpacing(12)
         box.addWidget(ui.label("Keep a server running", "h1"))
         box.addWidget(ui.label("It starts now and, unless you switch it off below, at every login; it is started "
@@ -1332,7 +1335,7 @@ class RemoteDialog(QtWidgets.QDialog):
         bottom.addWidget(ui.button("Cancel", slot=self.reject))
         bottom.addWidget(self.add)
         box = QtWidgets.QVBoxLayout(self)
-        box.setContentsMargins(22, 20, 22, 18)
+        box.setContentsMargins(*_MARGINS)
         box.setSpacing(12)
         box.addWidget(ui.label("Devices on another computer", "h1"))
         box.addWidget(ui.label("Programs on this computer then find them by name, as if they were here. The "

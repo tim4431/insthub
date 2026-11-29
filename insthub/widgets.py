@@ -42,8 +42,8 @@ import numpy as np
 from .qt import QtCore, QtGui, QtWidgets, Signal
 
 Qt = QtCore.Qt
-STATUS = {"good": "#0ca30c", "busy": "#c98500", "bad": "#d03b3b", "idle": "#898781",  #: in both themes alike
-          "paused": "#7563e0"}  # held on purpose: neither fine nor broken
+#: the colour of each status, in both themes alike ("paused": held on purpose, neither fine nor broken)
+STATUS = {"good": "#0ca30c", "busy": "#c98500", "bad": "#d03b3b", "idle": "#898781", "paused": "#7563e0"}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -656,14 +656,16 @@ def short(value) -> str:
     return text if len(text) <= 80 else text[:77] + "..."
 
 
+_PILL_HEIGHT, _TAG_HEIGHT = 22, 18  #: of a status pill, and of a tag (SIM)
+
+
 def pill_width(font: QtGui.QFont, text: str) -> float:
     return 25 + QtGui.QFontMetricsF(font).horizontalAdvance(text) + 10
 
 
-def paint_pill(p: QtGui.QPainter, x: float, y: float, status: str, text: str, font: QtGui.QFont,
-               height: float = 22) -> float:
+def paint_pill(p: QtGui.QPainter, x: float, y: float, status: str, text: str, font: QtGui.QFont) -> float:
     """A status pill ("good", "busy", "bad" or "idle") with its left edge at x; returns its width."""
-    t = _current
+    t, height = _current, _PILL_HEIGHT
     width = pill_width(font, text)
     rect = QtCore.QRectF(x, y, width, height)
     p.save()
@@ -715,7 +717,7 @@ class Pill(QtWidgets.QWidget):
 
     def paintEvent(self, event) -> None:
         p = QtGui.QPainter(self)
-        paint_pill(p, 1, (self.height() - 22) / 2, self._status, self._text, self._font())
+        paint_pill(p, 1, (self.height() - _PILL_HEIGHT) / 2, self._status, self._text, self._font())
         p.end()
 
 
@@ -723,12 +725,12 @@ def tag_width(font: QtGui.QFont, text: str) -> float:
     return QtGui.QFontMetricsF(font).horizontalAdvance(text) + 12
 
 
-def paint_tag(p: QtGui.QPainter, x: float, y: float, text: str, font: QtGui.QFont, height: float = 18) -> float:
+def paint_tag(p: QtGui.QPainter, x: float, y: float, text: str, font: QtGui.QFont) -> float:
     """A word in a box (SIM), in the accent colour, with its left edge at x; returns its width.  It
     says what something is, not how it is, so it never takes a status colour."""
     t = _current
     width = tag_width(font, text)
-    rect = QtCore.QRectF(x, y, width, height)
+    rect = QtCore.QRectF(x, y, width, _TAG_HEIGHT)
     p.save()
     p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
     p.setPen(QtGui.QPen(color(t.accent, 0.55), 1))
@@ -763,7 +765,7 @@ class Tag(QtWidgets.QWidget):
 
     def paintEvent(self, event) -> None:
         p = QtGui.QPainter(self)
-        paint_tag(p, 1, (self.height() - 18) / 2, self._text, self._font())
+        paint_tag(p, 1, (self.height() - _TAG_HEIGHT) / 2, self._text, self._font())
         p.end()
 
 
@@ -1280,7 +1282,8 @@ class Tile(_Card):
         room = right - left - (tag_width(tag_font, v.badge) + 8 if v.badge else 0)  # (the title gives up room for it)
         shown = fm.elidedText(v.title, Qt.TextElideMode.ElideRight, room)
         if v.badge:  # right after the title
-            paint_tag(p, left + fm.horizontalAdvance(shown) + 8, top + (fm.height() - 18) / 2, v.badge, tag_font)
+            paint_tag(p, left + fm.horizontalAdvance(shown) + 8, top + (fm.height() - _TAG_HEIGHT) / 2, v.badge,
+                      tag_font)
         p.setFont(title)
         p.setPen(QtGui.QColor(t.ink))
         p.drawText(QtCore.QRectF(left, top, room, fm.height()), _flags(*_LEFT), shown)
@@ -1315,14 +1318,14 @@ class Tile(_Card):
         if chips is not None:
             paint_chips(p, chips, v.chips, scaled(self.font(), 0.85))
 
-        y = self.height() - pad - 22
+        y = self.height() - pad - _PILL_HEIGHT
         word = scaled(self.font(), 0.92, _MEDIUM)
         width = paint_pill(p, pad, y, v.status, v.word, word)
         if v.caption:
             space = self.width() - 2 * pad - width - 12
             p.setFont(small)
             p.setPen(QtGui.QColor(t.muted))
-            p.drawText(QtCore.QRectF(self.width() - pad - space, y, space, 22), _flags(*_RIGHT),
+            p.drawText(QtCore.QRectF(self.width() - pad - space, y, space, _PILL_HEIGHT), _flags(*_RIGHT),
                        fs.elidedText(v.caption, Qt.TextElideMode.ElideLeft, space))
         p.end()
 
