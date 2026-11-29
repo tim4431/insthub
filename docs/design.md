@@ -5,9 +5,9 @@ states the three rules every change is judged by, the extension model that
 follows from them, what we took from eleven other lab-control projects, and
 the ideas we decided against, with the reasons.
 
-For how insthub works today, read [how insthub works](architecture.md). Much
-of this page is a plan: sections marked *proposed* describe plans, and the
-rest describe insthub as it is.
+For how insthub works, read [how insthub works](architecture.md). The
+*Status* line of a section says what of it is implemented, and what it
+leaves for later is a plan.
 
 - [The three rules](#the-three-rules)
 - [Where code lives](#where-code-lives)
@@ -72,8 +72,8 @@ flowchart TB
         drv["driver<br/>plain Python + vendor library"]
     end
     subgraph opt["Optional parts of insthub: loaded only by the programs that use them"]
-        gui["qt, controls, viewer, sim_ui, manager,<br/>pages, forms, widgets, editor, inventory"]
-        rest["cli, config, tomlfile, service, launcher, sim,<br/>bench, mcp, render, extensions, recipes, complete"]
+        gui["qt, controls, viewer, sim_ui, manager, systray,<br/>pages, cookbook, file_window, forms,<br/>widgets, editor, inventory"]
+        rest["cli, config, tomlfile, service, launcher, sim,<br/>bench, mcp, render, extensions, recipes,<br/>complete, complete_python, complete_toml"]
     end
     subgraph core["The core: what import insthub loads"]
         c["device, server, client, codec,<br/>wire, registry, errors<br/>needs only numpy and msgpack"]
@@ -188,7 +188,7 @@ flowchart LR
     window -->|"starts it with the<br/>extension's Python"| app
 ```
 
-- The **server half** (driver, device) runs in the server program, as today.
+- The **server half** (driver, device) runs in the server program.
 - The **UI half** (panel, app) runs as a program of its own, started with the
   extension's Python (`extensions.launch`), as the window starts `insthub
   view` for a live view. Its output goes to a log file, as that of a server
@@ -246,7 +246,7 @@ types = ["HP8562A", "SimHP8562A"]     # only for devices of these types (default
 
 | Table | Used by | What it does |
 |---|---|---|
-| `[devices.NAME]` | the window's **New server** dialog, `insthub ext list`, `insthub check` | a ready-made `[devices.x]` table for a server file. `driver` names a `Device` subclass or a plain driver class to wrap, exactly as in a server's `.toml`. `doc` describes it. Every other key (constructor arguments, `exclude`, `link_errors`, `lazy`, ...) is copied into the server file as it is; insthub's own keys among them are checked as in a server file (what `link_errors` names is imported, so it is loaded by `insthub check --import`, in the extension's Python). The dialog reads the constructor's arguments from the source without importing it, as it already does, and adds `path` and `extension`, so a manifest never gives those (nor `extension_version`, see [versions](#versions)). The server it creates runs with the extension's Python. A server runs in one Python, so the dialog says so when the extensions of two of its devices run in different ones (as `insthub check` warns about a server file), and keeps a Python you chose yourself. Typing another driver in place of the one chosen takes away the keys the choice brought, `extension` among them. |
+| `[devices.NAME]` | the window's **New server** dialog, `insthub ext list`, `insthub check` | a ready-made `[devices.x]` table for a server file. `driver` names a `Device` subclass or a plain driver class to wrap, exactly as in a server's `.toml`. `doc` describes it. Every other key (constructor arguments, `exclude`, `link_errors`, `lazy`, ...) is copied into the server file as it is; insthub's own keys among them are checked as in a server file (what `link_errors` names is imported, so it is loaded by `insthub check --import`, in the extension's Python). The dialog reads the constructor's arguments from the source without importing it, and adds `path` and `extension`, so a manifest never gives those (nor `extension_version`, see [versions](#versions)). The server it creates runs with the extension's Python. A server runs in one Python, so the dialog says so when the extensions of two of its devices run in different ones (as `insthub check` warns about a server file), and keeps a Python you chose yourself. Typing another driver in place of the one chosen takes away the keys the choice brought, `extension` among them. |
 | `[ui.NAME]` | the device page's **Open** buttons and its tile's menu, `insthub open DEVICE [NAME]` | with `run`, an app, started as `<python> <run...>`; with `panel`, a panel, put in a window of its own (see [writing the UI half](#writing-the-ui-half)). Offered for every device that belongs to this extension, or with `types` only for the devices whose `type` (in `describe()`: the class name, which for a wrapped driver is the driver's) is listed. insthub's own manifest offers its scope panel this way, for its simulated scope only. |
 | `[extension] recipes` | the window's **Recipes** page and the device pages' **Recipes** tabs, `insthub run`, `insthub recipes`, the agents' `describe` and `run_recipe` | files of [recipes](#recipes), relative to the manifest's folder; a folder gives its `.py` files. They are read without running them, and run in the extension's Python. An entry that is neither a `.py` file nor a folder is a warning, and a recipe that cannot be used is listed with its error: neither makes the extension unusable. A manifest with only recipes needs no Python of its own: they run in a virtualenv in its folder, else in insthub's Python. |
 
@@ -328,14 +328,15 @@ the agents' `list_devices` say it, and the device page shows the extension.
 
 These are attributes of `Device`, and insthub reads them without running
 anything: a subclass that already uses one of the names for a command or a
-property of its own keeps it, and then just declares nothing under it.
+property of its own keeps it, and then declares nothing under it.
 
 Neither the class name nor the module name can do this job. For a `Wrapped`
 device the type is the driver's class name, which differs between the real
 instrument and its simulator (`HP8562A`, `SimHP8562A`). The module is
 `__main__` when a project runs `python bus_server.py`. And matching by the
-commands a device happens to have, as `hp8562a_gui` does today with its
-`REQUIRED_COMMANDS`, breaks when one is renamed.
+commands a device happens to have, as `hp8562a_gui` still does with its
+`REQUIRED_COMMANDS` for servers older than `extension`, breaks when one is
+renamed.
 
 To go from a running device to its folder, each server's `.json` file in
 insthub's runtime folder (see [finding a device by
@@ -382,7 +383,7 @@ its `.venv` yet does not hide the copy a service runs:
    tool` environment while the projects' servers run the checkout beside
    them (`-e ../insthub`). insthub knows such a copy by where its manifest is
    (in a package `insthub`, next to its `_version.py`) and counts it as its
-   own: it is listed once, and a simulated device of such a server gets the
+   own. It is listed once, and a simulated device of such a server gets the
    extension of the insthub that asks, whose code runs here.
 2. folders you add with `insthub ext add PATH` or **Add folder...** on the
    window's Settings page, kept in `~/.config/insthub/extensions.toml`.
@@ -433,9 +434,9 @@ each app's `-m` module (looked for, not run). It reports those that fail,
 drivers that load Qt, and a device class whose `extension` is not the
 manifest's `id` (its devices would find no UI; the device page says so too).
 For a server file, `insthub check lab.toml --import` makes the check
-`insthub service install` makes, in the Python that serves the file: that of
-its devices' extensions when they agree on one, else a virtualenv next to the
-file or next to a device's code, else insthub's own (one rule,
+`insthub service install` makes, in the Python that serves the file. That is
+the Python of its devices' extensions when they agree on one, else a
+virtualenv next to the file or next to a device's code, else insthub's own (one rule,
 `extensions.python_for`, which the service and the window's Keep a server
 running dialog follow too).
 
@@ -444,13 +445,13 @@ running dialog follow too).
 | What | Imported by | When |
 |---|---|---|
 | the manifest | the window, `insthub ext`, `insthub check`, `insthub list` | to list extensions, and to compare a device's version with its folder's (out of date); it is data, nothing runs |
-| the driver and device | the server that hosts the device | when the server builds it (`config.load_object`, as today) |
+| the driver and device | the server that hosts the device | when the server builds it (`config.load_object`) |
 | the app or panel | the program started for it, with the extension's Python | when someone clicks **Open** or runs `insthub open` |
 | a file of recipes | the program started to run one of its recipes (`recipes.start()`), with its Python, or a script that calls `recipes.run()` or `load()`; the window, `insthub recipes`, `insthub check` and `insthub mcp` only read it, with `ast` | when someone runs a recipe of it |
 | `insthub.extensions` itself | the window and the command line | never by `import insthub` |
 
 Unlike VS Code, insthub has no list of events that wake an extension up, and
-no long-running program that hosts extensions. "Activating" an extension just
+no long-running program that hosts extensions. "Activating" an extension
 means importing it in the program that needs it.
 
 ### Writing the UI half
@@ -475,10 +476,10 @@ The panel uses `qt.watch` for streams, `qt.start` to start calls and
 `qt.deliver` for results, so it never blocks the GUI thread, not even while
 the proxy reconnects to a server that has gone away. A setting that changes
 faster than the instrument takes it (a slider, a spin box's arrows held down)
-goes out through `qt.coalesce`: one call on its way at a time, and the values
-sent meanwhile merged into the next one, the newest value of each key winning
-(or as a `merge` function says, for keys that go together, such as a center
-and a span), so the instrument never works through a backlog. A control that
+goes out through `qt.coalesce`. It keeps one call on its way at a time, and
+merges the values sent meanwhile into the next one: the newest value of each
+key wins (or as a `merge` function says, for keys that go together, such as a
+center and a span). So the instrument never works through a backlog. A control that
 also shows the device's value goes through `qt.follow`, which builds on
 `qt.coalesce`: it shows what the device reports, but not an old report over a
 value on its way, and once a call has ended, what the device took. What the panel does
@@ -539,7 +540,7 @@ there is no version number to name.)
    and tests and `insthub check --import` run without the hardware stack.
 2. **The device imports only insthub's core, the driver and the extension's
    own modules.** A server often runs as a background service with no screen,
-   so it must not need Qt. `insthub service install` already warns when a
+   so it must not need Qt. `insthub service install` warns when a
    driver of the server's `.toml` loads Qt, and `insthub check PATH
    --import` warns when importing the device does. Vendor exception classes for `link_errors` come
    through the driver (for example a `LINK_ERRORS` tuple defined in the
@@ -559,11 +560,11 @@ there is no version number to name.)
    stay where it is. Python keeps only the first module of a name, so two
    folders that each have a `bus_server.py` cannot both be loaded into one
    program. For the module that a table's `driver` names, insthub's loader
-   reports the collision, naming both files (also for a module inside a
-   namespace package, a folder without `__init__.py`, whose folders Python
-   merges), instead of failing with a
-   misleading "cannot load driver" error or silently using the other
-   folder's class when both use the same class name. It cannot see the
+   reports the collision, naming both files, also for a module inside a
+   namespace package (a folder without `__init__.py`, whose folders Python
+   merges). Without that, loading would fail with a misleading "cannot load
+   driver" error, or silently use the other folder's class when both use the
+   same class name. It cannot see the
    modules a driver imports in turn: two folders whose drivers each import
    a helper `driver.py` or `sim.py` silently share the first folder's
    helper. Only this rule prevents that.
@@ -687,7 +688,7 @@ still listed. From each public top-level function it reads:
   function of a `.py` file beside it that it imports (`import redpitaya`,
   `from redpitaya import acquire`) and calls;
 - the devices the top of its file names, and the top of each file beside it
-  that runs when it does (one it imports): that code runs whenever any
+  that runs when it does (one it imports). That code runs whenever any
   recipe of the file starts, so every recipe of the file needs them
   (`at_import`), and the check asks for them too ("the top of redpitaya.py
   asks for it"). A device named there and imported from that file (`from
@@ -743,11 +744,12 @@ a library that insthub's environment does not have.
 So `recipes.start(recipe, values)` runs a recipe in a program of its own,
 with the recipe's Python: a virtualenv in your recipes folder, or the
 extension's Python, else the one running insthub. That program is `python
--c` with a line that calls `insthub.recipes._child(FILE, FUNCTION, VALUES,
-RESULT)`. A recipe reaches its instruments over the bus, so that Python
-needs no driver. `start()` returns a `Run`: what the recipe has printed so
-far (the window streams it), `stop()`, and `wait()`, which returns what the
-recipe returned, packed with the bus's own codec (numpy arrays, dicts,
+-c` with a line that calls `insthub.recipes._child(sys.argv[1:])`, and its
+arguments are FILE, FUNCTION, and the files VALUES and RESULT. A recipe
+reaches its instruments over the bus, so that Python needs no driver.
+`start()` returns a `Run`: what the recipe has printed so far (the window
+streams it), `stop()`, and `wait()`. `wait()` returns what the recipe
+returned, packed with the bus's own codec (numpy arrays, dicts,
 dataclasses), or raises `RecipeError`, whose `output` holds what it printed,
 the traceback too, starting in the recipe's own code. `insthub run` uses the
 same, with the output going to its terminal.
@@ -898,7 +900,7 @@ choices, and its generic widget never got past a text field.
 All of these reach clients only through `describe()`, as optional keys
 (`meta`, `params`, `dangerous`), and the server announces them as the
 features `"meta"` and `"dangerous"`. The tables they live in are made when the
-device's runtime is made and again when it is added to a server, so what a
+device's runtime is made and again when it is added to a server. So what a
 config file sets after the constructor ran counts: a new `dangerous` mark, a
 new `poll` entry, and a new interval for one the class already polls (a task
 keeps an interval changed at run time only while its declaration stays the
@@ -909,7 +911,8 @@ of the driver's code.
 ## Code and TOML editors
 
 *Status: implemented (step 15): `insthub/editor.py`, the code boxes, and
-`insthub/complete.py`, what they offer and mark; a recipe's code changed and
+`insthub/complete.py` with `complete_python.py` and `complete_toml.py`, what
+they offer and mark; a recipe's code changed and
 saved where it is shown, a window per file (`file_window.FileEditor`) for recipes
 files, server configs and `devices.toml`, and **New recipe file...**; the New
 server dialog's "more keys" box and preview; the arguments line of the
@@ -919,10 +922,9 @@ corrected) is in [code and TOML editors](researches/code-editors.md).*
 
 The window shows Python and TOML in several places: a recipe's code, the
 example on the empty Recipes page, the server dialog's "more keys" box and
-its preview of the file. They were plain text boxes, and recipe files and
-server files were edited in an outside editor. Now they are in colour, with
-the file's own line numbers, edited with VS Code's keys, and they offer what
-may come next as you type.
+its preview of the file. They are in colour, with the file's own line
+numbers, edited with VS Code's keys, and they offer what may come next as
+you type.
 
 insthub has an editor of its own, on Qt's plain text box:
 
@@ -932,10 +934,12 @@ insthub has an editor of its own, on Qt's plain text box:
   BSD notice, that stops at the end of the line). A gutter shows the line
   numbers, the current line and the matching bracket are marked, and it has
   a find bar, a popup of completions and problems underlined. It keeps the
-  `QPlainTextEdit` API, so the code that filled the old boxes, and their
-  tests, still work.
+  `QPlainTextEdit` API, so code and tests written for a plain text box work
+  with it.
 - `CodeLine`, a `QLineEdit`, has the same popup and no colours.
-- `complete.py` decides what is offered and what is wrong, with no Qt. A
+- `complete.py` decides what is offered and what is wrong, with no Qt. It
+  holds what the two languages share and a command's arguments;
+  `complete_python.py` reads Python, and `complete_toml.py` TOML. A
   *source* is `source(text, pos, explicit) -> (start, items)`, and a
   *checker* is `checker(text) -> [Problem]`. The source decides itself
   when to open (after two letters of a name, after a `.` whose left side it
@@ -947,8 +951,8 @@ insthub has an editor of its own, on Qt's plain text box:
 - **It keeps the three rules.** Pygments is one pure-Python wheel (BSD, 1.25
   MB), in the `gui` extra as `pygments>=2.17,<3` (2.17 is the first whose
   TOML lexer reads a string over several lines; below 3, because `editor.py`
-  runs a copy of its lexer loop, and a test compares it with Pygments' own),
-  and only `editor.py` imports it, when the first box needs it. `import
+  runs a copy of its lexer loop, and a test compares it with Pygments' own).
+  Only `editor.py` imports it, when the first box needs it. `import
   insthub` does not change. Without Pygments (an older install, PyQt from
   conda) the text is in one colour and the rest works.
   The editor goes through `insthub.qt`, so it runs with any binding the
@@ -962,7 +966,7 @@ insthub has an editor of its own, on Qt's plain text box:
   a plain-Qt editor for the installs that lack them, so insthub would keep two.
 - **What makes it feel like VS Code is insthub's own.** No general engine
   (jedi, the Python language servers) completes `synth.` with the device's
-  commands: they exist only when the program runs. `complete.py` takes them
+  commands: they exist only when the program runs. `complete_python.py` takes them
   from the `describe()` the window already holds from its last probe of each
   server, so typing makes no call to a server and needs no network. Which
   name is which device is found by the same walk of the code that the check
@@ -1032,7 +1036,7 @@ Editing in the window could lose people's code. What keeps it from doing so:
 - **Not restarted on a broken file.** After a server's file is saved in
   its window, a restart is offered only if the file is TOML (or Python) and
   config takes its `[server]` and devices (`complete.toml_problems`'s
-  errors): a server stopped for a file it cannot start from would leave
+  errors). A server stopped for a file it cannot start from would leave
   its instruments offline.
 - **Asked before edits are left.** `Manager.ask_unsaved` offers Save,
   Discard or Cancel before a recipe is closed or another opened, before the
@@ -1096,17 +1100,18 @@ What `import insthub` may load:
 
 What it must not load: Qt in any binding, pyqtgraph, Pygments, matplotlib,
 `importlib.metadata`, `asyncio`, or any of insthub's optional modules
-(`config`, `extensions`, `recipes`, `qt`, `controls`, `viewer`, `sim_ui`, `manager`, `pages`,
-`forms`, `widgets`, `editor`, `complete`, `inventory`, `render`, `mcp`, `sim`, `bench`, `service`,
-`launcher`, `cli`, `tomlfile`). It must not write a file or open a connection
-either. Pygments, in the `gui` extra, is imported only by `editor.py`, when
-the first code box is coloured.
+(`config`, `extensions`, `recipes`, `qt`, `controls`, `viewer`, `sim_ui`, `manager`, `systray`,
+`pages`, `cookbook`, `file_window`, `forms`, `widgets`, `editor`, `complete`, `complete_python`,
+`complete_toml`, `inventory`, `render`, `mcp`, `sim`, `bench`, `service`, `launcher`, `cli`,
+`tomlfile`). It must not write a file or open a connection either. Pygments,
+in the `gui` extra, is imported only by `editor.py`, when the first code box
+is coloured.
 
-`import insthub` used to add about 210 modules to a bare Python and take
-about 40 ms on the lab PC, half of that numpy. About 6 ms of it was
-`asyncio`, which only the asynchronous paths of `client.py` use: `await` on a
-call, `aio()`, `aget()` and `async for` on a subscription. That import now
-happens in them, and `import insthub` adds about 170 modules.
+`import insthub` adds about 170 modules to a bare Python, and numpy takes
+about half of its time. `asyncio` would add about 40 modules and 6 ms on the
+lab PC, so it is imported only in the asynchronous paths of `client.py` that
+use it: `await` on a call, `aio()`, `aget()` and `async for` on a
+subscription.
 
 **A test makes this a rule, not a habit.** `tests/test_footprint.py` imports
 insthub in a fresh Python, with its runtime and config folders pointed at an
@@ -1135,8 +1140,8 @@ More rules:
 - The window and the MCP server should use only insthub's public API, so they
   could move to a separate package one day. They connect through
   `insthub.connect(address, connect_timeout=...)`, which gives the window the
-  short wait it needs, and no longer through `client._SocketTransport`, and
-  take a server's address from the `"address"` of its `discover()` entry.
+  short wait it needs, and take a server's address from the `"address"` of
+  its `discover()` entry.
 - Extensions carry the rule on: their driver and device modules do not import
   Qt (see [rules inside an extension](#rules-inside-an-extension)).
 
@@ -1147,21 +1152,21 @@ so they are built on guard rails.
 
 | # | Change | Where | Size |
 |---|---|---|---|
-| 1 | **Done.** The footprint test. `asyncio` imported only where it is awaited. Imports that only the window needs moved into the functions that use them (`registry.py` imports `tomlfile` only for editing `devices.toml`). | `tests/`, `client.py`, `registry.py` | small |
+| 1 | **Done.** The footprint test. `asyncio` imported only where it is awaited. Imports that only the window needs are in the functions that use them (`registry.py` imports `tomlfile` only for editing `devices.toml`). | `tests/`, `client.py`, `registry.py` | small |
 | 2 | **Done.** Loader hygiene: report two modules of the same name from different folders; check each table's keys against its driver's constructor whenever a `.toml` is loaded, and so before a service is installed ("`prot`: not a parameter of ...; did you mean `port`?"); every problem of the file at once, drivers that cannot be loaded among them, from `insthub serve` (an error, not a traceback) as from `insthub service install`, which says whether fixing the file or the Python environment would help (or both); a driver's own error (its module failing for another reason than a missing module, a `Device` subclass's constructor) is no problem of the file: it names the table and keeps its traceback; a key that a constructor taking `**kwargs` gets but that is close to a reserved key (`lazzy`) is warned about; a reserved key that the table has and the constructor also takes is an error until `kwargs` says what the constructor gets, and a constructor parameter with a reserved name that the table does not have is explained in the error when it is required and warned about by `insthub service install` when it is optional, and so is a driver that imports Qt (`insthub service install` shows the warnings and goes on); the collision check covers the module a table's `driver` names, also inside a namespace package, not the modules it imports; a test that every `wrap()` option and `Device` setting is a reserved config key | `config.py`, `service.py` | small |
 | 3 | **Done.** A tolerant bus: `version` and `features` in the hello (`client.supports()`); both sides skip kinds of message they do not know | `server.py`, `client.py`, `wire.py` | small |
 | 4 | **Done.** Devices say what they are: `extension`, `extension_version`, `simulated` (a SIM badge on the tile and the device page, in `insthub info`, and in `list_devices` for agents), as `Device` attributes, `wrap()` options and config keys | `device.py`, `config.py`, window, `mcp.py` | small |
 | 5 | **Done.** Metadata for properties and command parameters (`META_KEYS`, `set_meta`, choices from `Literal` and `Enum`), accessor pairs, polling from the config; the names that a wrapped driver's `meta`, `poll` and `dangerous` use are checked with the file (so by `insthub service install`); the device page's controls follow the metadata, and `insthub info` shows it | `device.py`, `config.py`, `pages.py`, `mcp.py` | small to medium |
 | 6 | **Done.** Dangerous commands: `@command(dangerous=True)`, also for a whole wrapped driver at once. The MCP tools refuse them, including through `$set`, and a seventh tool, `call_dangerous`, runs them, so an agent can be allowed everything else without asking. The window asks before running one. A config file can only add marks, and an accessor pair is marked as a whole. | `device.py`, `mcp.py`, `pages.py` | small |
 | 7 | **Done.** Extension manifests: `insthub/extensions.py` (no Qt, never imported by `import insthub`); `insthub ext list`, `add` and `remove`, and the same on the window's Settings page, with what is wrong with each; `insthub check PATH [--import]` (with `--import`, what a manifest's entries name is loaded in the extension's Python: drivers, `link_errors`, panels and apps' modules, and a class whose `extension` is not the manifest's `id` is reported; a server file gets the check of `insthub service install`, in the Python that serves it, `extensions.python_for`, the one rule that the service and the window's dialogs follow too); an extension's Python, like its manifest, is run only if no other user may change it; insthub's own manifest for its simulators; each device's folders and the server's Python in the server's `.json` file (not in the hello); the New server dialog offers the manifests' devices, fills in their keys and runs them with the extension's Python | new module, `cli.py`, `server.py`, `forms.py` | medium |
-| 8 | **Done.** Starting UIs: `extensions.launch` (an app or a panel, in the extension's folder and Python) and `device_uis` (a device's UIs, from its own folders when its server runs here, or why there are none); `insthub open`, `insthub panel`, `qt.device_window`; the device page's **Open** buttons and its tile's menu, and the hint for an extension not installed here; `types` in a `[ui.NAME]` table; insthub's own scope panel (`sim_ui.py`); everything the window starts (servers, live views, UIs) writes a log file through one helper (`inventory.spawn`), and the window shows its last lines when one ends with an error; a stop asked before a Qt program's event loop runs is no longer lost | `extensions.py`, `cli.py`, `qt.py`, `manager.py`, `pages.py`, `inventory.py` | medium |
+| 8 | **Done.** Starting UIs: `extensions.launch` (an app or a panel, in the extension's folder and Python) and `device_uis` (a device's UIs, from its own folders when its server runs here, or why there are none); `insthub open`, `insthub panel`, `qt.device_window`; the device page's **Open** buttons and its tile's menu, and the hint for an extension not installed here; `types` in a `[ui.NAME]` table; insthub's own scope panel (`sim_ui.py`); everything the window starts (servers, live views, UIs) writes a log file through one helper (`inventory.spawn`), and the window shows its last lines when one ends with an error; a stop asked before a Qt program's event loop runs is kept | `extensions.py`, `cli.py`, `qt.py`, `manager.py`, `pages.py`, `inventory.py` | medium |
 | 9 | **Done** for insthub's part. The reference extension, `examples/extension/`: a simulated laser that runs without hardware, with a manifest; a driver with a module name of its own and no insthub in it; a `Wrapped` device that says its extension and version, that it is simulated, the units and limits of its settings, what it polls and what is dangerous, and keeps its raw protocol off the bus; a panel made of `qt.follow`, `qt.watch` and `Controls`; an app that only attaches when it is given an address, and else hosts a laser itself if none runs; a server file; and a README on trying it and making it your own. The tests run it from `insthub check --import` to `insthub open`. Converting `hp_8562a_gpib` belongs to that project, and its first step is done there (see [existing projects](#existing-projects-become-extensions)) | `examples/extension/` | medium |
-| 10 | **Done.** Operations: a server's process keeps its last 1000 log records (`server.keep_logs`; all of them, and exceptions nothing caught, for `insthub serve`, `insthub sim` and `serve()`; insthub's own for a program that hosts a server, from before its devices start, and still printed where they were: Python's last resort for a program that leaves logging alone), and the server call `logs` (the feature `"logs"`) gives them to `Client.logs()`, `insthub logs SERVER [-f]` and the window's **Logs** for a server with no journal or log file; an older server says it keeps none; `service install`, `start` and `restart` wait until the service's process has announced its server, and show the journal's last lines if it does not; a limit on restart loops (5 s apart, 5 starts in 5 minutes; `start` resets it), and the restart count in `insthub service list` and the window; `insthub.states()` and `insthub states` collect every device's state at once for saving next to a data file (each name read where `locate` finds it, by one rule, `client._place`, which the agents' `list_devices` follows too, so a name two servers have is an error, not a guess; `address=` / `-a` for one server; exit code 1 when what was asked for is missing); remote addresses in one place, `registry.remote_addresses()` (`devices.toml`'s `[devices]` and a new `[servers]` table), for `locate` (which asks those servers for their devices on a miss, cached for 5 s or until `devices.toml` changes), `discover(remote=True)`, `insthub list`, the window and MCP, each server once however many addresses reach it (`registry.identity`: name, pid and start time), and a `devices.toml` that cannot be read named instead of stopping them; looking at a server elsewhere keeps no connection open to it; every `discover()` entry has the `"address"` to use; `insthub logs NAME` looks at this computer first; `insthub.connect(address, connect_timeout=...)` | `server.py`, `service.py`, `client.py`, `registry.py` | small each |
+| 10 | **Done.** Operations: a server's process keeps its last 1000 log records (`server.keep_logs`; all of them, and exceptions nothing caught, for `insthub serve`, `insthub sim` and `serve()`; insthub's own for a program that hosts a server, from before its devices start, and still printed where they were: Python's last resort for a program that leaves logging alone), and the server call `logs` (the feature `"logs"`) gives them to `Client.logs()`, `insthub logs SERVER [-f]` and the window's **Logs** for a server with no journal or log file; an older server says it keeps none; `service install`, `start` and `restart` wait until the service's process has announced its server, and show the journal's last lines if it does not; a limit on restart loops (5 s apart, 5 starts in 5 minutes; `start` resets it), and the restart count in `insthub service list` and the window; `insthub.states()` and `insthub states` collect every device's state at once for saving next to a data file (each name read where `locate` finds it, by one rule, `registry._place`, which the agents' `list_devices` follows too, so a name two servers have is an error, not a guess; `address=` / `-a` for one server; exit code 1 when what was asked for is missing); remote addresses in one place, `registry.remote_addresses()` (`devices.toml`'s `[devices]` and a `[servers]` table), for `locate` (which asks those servers for their devices on a miss, cached for 5 s or until `devices.toml` changes), `discover(remote=True)`, `insthub list`, the window and MCP, each server once however many addresses reach it (`registry.identity`: name, pid and start time), and a `devices.toml` that cannot be read named instead of stopping them; looking at a server elsewhere keeps no connection open to it; every `discover()` entry has the `"address"` to use; `insthub logs NAME` looks at this computer first; `insthub.connect(address, connect_timeout=...)` | `server.py`, `service.py`, `client.py`, `registry.py` | small each |
 | 11 | **Done.** Qt helpers for panels: `qt.start` (a call started off the GUI thread, in order per connection, so a server that has gone away never freezes the window); `qt.coalesce` (one call on its way at a time, later values merged into the next one; `send.busy` says whether one is on its way); `qt.follow` (the same for a control that also shows the device's value: never an old report over a value on its way, and what the device took once a call has ended); `qt.deliver(..., owner=widget)` hands nothing to a widget that was deleted; the device page's settings and commands as widgets of their own, `insthub.controls` (`Controls`, `Settings`, `Commands`, with `include` and `exclude`), which the window's device page is made of (it replaces how they reach the device, through its workers) and insthub's scope panel embeds | `qt.py`, `controls.py`, `pages.py`, `sim_ui.py` | medium |
 | 12 | **Done.** Which servers run older code: each server lists the files of the code it loaded, with their times, in its `.json` file (`server._code`: insthub's own modules and those of its devices' folders, not a Python environment's); one rule, `extensions.outdated`, compares them with the disk and each device's `extension_version` with its manifest's `version`, for `insthub list` and the window (the OUT OF DATE mark on a server's card and above its devices, and why, in a Code row under its state on its page, with a Restart link when the window can restart it). A config whose `[server]`, `[devices]` or device entry is not a table is a problem of the file, said with its others, not an `AttributeError` | `server.py`, `extensions.py`, `cli.py`, `inventory.py`, `manager.py`, `pages.py`, `config.py` | small |
 | 13 | **Done.** Bringing services up to date, for programs and people alike: a unit an older insthub wrote is recognised (`service.units()`' `"stale"`, what is old about it; a unit's first line says its format), and one written or changed by hand, or by a newer insthub, is left alone and says why (`"unchecked"`); one rule, `service.plan`, says what each service needs, and `service.update` does it (a stale unit written anew for the same file and Python, keeping whether it starts at login; a running service whose unit or code changed restarted, waiting until it answers; one that does not run never started; one failing never stops the others), with a record per service (`service.Update`); `insthub service update [NAME ...] [--check] [--json]`; `insthub service list` says what is out of date, and `insthub list --json` gives each server's reasons; the window's **Update** (a server's page and card) and **Update all** (the Servers page, one question that says what restarts), and a Unit row on a service's page; the window and `insthub mcp` say when their own code changed since they started (`extensions.outdated_here`) | `service.py`, `cli.py`, `extensions.py`, `manager.py`, `pages.py`, `mcp.py` | small |
-| 14 | **Done.** Recipes as Python functions (a TOML format of steps was tried first and dropped): your recipes folder and `[extension] recipes` in manifests (a recipe that cannot be used leaves the rest usable; a manifest with only recipes needs no Python), read with `ast` and never imported to list or check them; every device asked before a recipe runs; each run in a program of its own, with its Python, its output streamed, and Stop; `insthub run` (with `--dry-run`, and asking before what is dangerous), `insthub recipes`, and `insthub check FILE.py`; the window's **Recipes** page, the device page's **Recipes** tab and **Save as recipe...**; recipes in the agents' `describe`, and an eighth tool, `run_recipe`, which refuses a recipe with a problem or something dangerous; `examples/sim_recipes.py` for the simulated instruments | new module, `extensions.py`, `cli.py`, `pages.py`, `manager.py`, `mcp.py` | medium |
-| 15 | **Done.** [Code and TOML editors](#code-and-toml-editors) in the window: `editor.py` (`CodeEdit` and `CodeLine`: Pygments colours, line numbers, VS Code's keys, a find bar, a popup) and `complete.py` (what is offered and what is wrong, from `describe()`, insthub's API and config's keys, with no Qt); a recipe's code changed in place and saved only over the version read (`recipes.stamp`, `write_source`, `write_span`; `Names` for its devices), Run saving first, a bar when the file changes on disk, and a question before edits are left (`Manager.ask_unsaved`); a window per file for recipes files, server configs and `devices.toml`, with a restart offered after a server's file is saved; **New recipe file...**; the New server dialog's "more keys" and preview; completions in the Commands tab; Pygments in the `gui` extra | new modules, `recipes.py`, `pages.py`, `forms.py`, `controls.py`, `manager.py` | medium |
+| 14 | **Done.** Recipes as Python functions (a TOML format of steps was tried first and dropped): your recipes folder and `[extension] recipes` in manifests (a recipe that cannot be used leaves the rest usable; a manifest with only recipes needs no Python), read with `ast` and never imported to list or check them; every device asked before a recipe runs; each run in a program of its own, with its Python, its output streamed, and Stop; `insthub run` (with `--dry-run`, and asking before what is dangerous), `insthub recipes`, and `insthub check FILE.py`; the window's **Recipes** page, the device page's **Recipes** tab and **Save as recipe...**; recipes in the agents' `describe`, and an eighth tool, `run_recipe`, which refuses a recipe with a problem or something dangerous; `examples/sim_recipes.py` for the simulated instruments | new module, `extensions.py`, `cli.py`, `cookbook.py`, `pages.py`, `manager.py`, `mcp.py` | medium |
+| 15 | **Done.** [Code and TOML editors](#code-and-toml-editors) in the window: `editor.py` (`CodeEdit` and `CodeLine`: Pygments colours, line numbers, VS Code's keys, a find bar, a popup) and `complete.py` with its Python and TOML halves, `complete_python.py` and `complete_toml.py` (what is offered and what is wrong, from `describe()`, insthub's API and config's keys, with no Qt); a recipe's code changed in place and saved only over the version read (`recipes.stamp`, `write_source`, `write_span`; `Names` for its devices), Run saving first, a bar when the file changes on disk, and a question before edits are left (`Manager.ask_unsaved`); a window per file for recipes files, server configs and `devices.toml`, with a restart offered after a server's file is saved; **New recipe file...**; the New server dialog's "more keys" and preview; completions in the Commands tab; Pygments in the `gui` extra | new modules, `recipes.py`, `cookbook.py`, `file_window.py`, `pages.py`, `forms.py`, `controls.py`, `manager.py` | medium |
 
 Only when a real need shows up:
 
