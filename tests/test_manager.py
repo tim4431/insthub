@@ -1944,7 +1944,7 @@ def test_new_server_writes_its_config_and_starts_it(window, monkeypatch, tmp_pat
     monkeypatch.setattr(forms, "servers_folder", lambda: tmp_path / "servers")
     started = []
     monkeypatch.setattr(window, "start_server", lambda command, name, cwd=None: started.append((command, name)))
-    dialog = forms.NewServerDialog(window)
+    dialog = forms.ServerDialog(window)
     assert dialog.dev_name.text() == "scope" and set(dialog._arg_edits) == {"points", "latency"}
     assert dialog._arg_edits["points"].placeholderText() == "1000"           # the driver's default
     dialog.name.setText("bench")
@@ -1981,7 +1981,7 @@ def test_new_server_offers_the_devices_of_extensions(window, monkeypatch, tmp_pa
         '[extension]\nid = "hp8562a"\ntitle = "HP 8562A"\n\n[devices.analyzer-sim]\ndriver = "hpdrv:Analyzer"\n'
         'doc = "a simulated analyzer"\nsim = true\nexclude = ["write"]\n')
     monkeypatch.setenv("INSTHUB_EXTENSIONS", str(folder))
-    dialog = forms.NewServerDialog(window)
+    dialog = forms.ServerDialog(window)
     shown = lambda: [dialog.offers.item(r).text() for r in range(dialog.offers.rowCount())]
     assert shown()[0] == "Simulated instruments: a simulated two-channel oscilloscope"  # insthub's own, at once
     assert spin(3, lambda: "HP 8562A: a simulated analyzer" in shown())  # the others once found
@@ -2993,7 +2993,7 @@ def test_every_page_paints_in_both_themes(window, tmp_path):
             file_colours[theme] = keyword_colour(file.code, 6)               # (line 7: def tune)
         assert colours["light"] != colours["dark"]                           # (recoloured with the theme)
         assert file_colours == colours
-        for dialog in (forms.NewServerDialog(window), forms.ServiceDialog(window), forms.RemoteDialog(window)):
+        for dialog in (forms.ServerDialog(window), forms.ServiceDialog(window), forms.RemoteDialog(window)):
             dialog.show()
             spin(0.1)
             assert not dialog.grab().isNull()
@@ -3004,7 +3004,7 @@ def test_every_page_paints_in_both_themes(window, tmp_path):
 def test_grid_and_figures():
     qt.application()
     host = qt.QtWidgets.QWidget()
-    grid = ui.GridFlow(host, min_width=250, gap=14)
+    grid = ui.GridFlow(host, min_width=250)
     tiles = [ui.Tile(parent=host) for _ in range(5)]
     for tile in tiles:
         grid.addWidget(tile)

@@ -227,10 +227,9 @@ QPushButton:hover {{ background: {t.hover}; }}
 QPushButton:pressed {{ background: {t.border}; }}
 QPushButton:focus {{ border-color: {t.accent}; }}
 QPushButton:disabled {{ color: {t.muted}; background: {t.window}; border-color: {t.border}; }}
+/* (role_stylesheet's again, after a plain button's states: a pressed one keeps its colour) */
 QPushButton[kind="primary"] {{ background: {t.accent}; border-color: {t.accent}; color: {t.on_accent};
                                font-weight: 600; }}
-QPushButton[kind="primary"]:hover {{ background: {t.accent_hover}; border-color: {t.accent_hover}; }}
-QPushButton[kind="primary"]:disabled {{ background: {t.window}; border-color: {t.border}; color: {t.muted}; }}
 QPushButton[kind="ghost"] {{ background: transparent; border-color: transparent; }}
 QPushButton[kind="ghost"]:hover {{ background: {t.hover}; }}
 QPushButton[kind="ghost"]:disabled {{ background: transparent; border-color: transparent; }}
@@ -239,7 +238,6 @@ QPushButton[kind="link"]:hover {{ color: {t.accent_hover}; }}
 QPushButton[kind="section"] {{ background: transparent; border: none; padding: 0px; font-size: {h2:.1f}pt;
                                font-weight: 600; text-align: left; }}
 QPushButton[kind="section"]:hover {{ color: {t.accent}; }}
-QPushButton[kind="danger"] {{ color: {STATUS['bad']}; }}
 QPushButton::menu-indicator {{ image: none; width: 0px; }}
 QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
     background: {t.surface}; border: 1px solid {t.strong}; border-radius: 8px; padding: 5px 8px;
@@ -249,7 +247,7 @@ QLineEdit[invalid="true"], QComboBox[invalid="true"], QAbstractSpinBox[invalid="
     border-color: {STATUS['bad']}; }}
 QLineEdit:read-only {{ background: {t.inset}; }}
 QLineEdit:disabled, QComboBox:disabled, QAbstractSpinBox:disabled {{ color: {t.muted}; background: {t.inset}; }}
-QPlainTextEdit[role="code"], QLineEdit[role="code"] {{ font-family: monospace; background: {t.inset}; }}
+QPlainTextEdit[role="code"], QLineEdit[role="code"] {{ background: {t.inset}; }}
 QComboBox::drop-down {{ border: none; width: 26px; }}
 QAbstractSpinBox {{ padding-right: 24px; }}
 QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {{ subcontrol-origin: border; width: 22px;
@@ -537,11 +535,11 @@ def button(text: str, icon_name: str | None = None, kind: str | None = None, tip
     return widget
 
 
-def card(layout_cls=QtWidgets.QVBoxLayout, margins=(18, 16, 18, 16), spacing: int = 10):
+def card(margins=(18, 16, 18, 16), spacing: int = 10):
     """A rounded card: (the frame, its layout)."""
     frame = QtWidgets.QFrame()
     frame.setProperty("card", True)
-    layout = layout_cls(frame)
+    layout = QtWidgets.QVBoxLayout(frame)
     layout.setContentsMargins(*margins)
     layout.setSpacing(spacing)
     return frame, layout
@@ -600,9 +598,9 @@ def fill(widget: QtWidgets.QTableWidget, rows: list) -> None:
     widget.blockSignals(blocked)
 
 
-def boxed(widget: QtWidgets.QWidget, margins=(0, 4, 0, 4)) -> QtWidgets.QFrame:
+def boxed(widget: QtWidgets.QWidget) -> QtWidgets.QFrame:
     """A widget (a table) on a card of its own."""
-    frame, layout = card(margins=margins, spacing=0)
+    frame, layout = card(margins=(0, 4, 0, 4), spacing=0)
     layout.addWidget(widget)
     return frame
 
@@ -709,9 +707,6 @@ class Pill(QtWidgets.QWidget):
     def text(self) -> str:
         return self._text
 
-    def status(self) -> str:
-        return self._status
-
     def _font(self) -> QtGui.QFont:
         return scaled(self.font(), 0.95, _MEDIUM)
 
@@ -753,9 +748,6 @@ class Tag(QtWidgets.QWidget):
         super().__init__(parent)
         self._text = text
         self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Fixed, QtWidgets.QSizePolicy.Policy.Fixed)
-
-    def text(self) -> str:
-        return self._text
 
     def set_text(self, text: str) -> None:
         if text != self._text:
@@ -969,10 +961,12 @@ class GridFlow(QtWidgets.QLayout):
     """Children in equal columns, as many as fit at `min_width` each, filled row by row.
     Hidden children take no place.  Its height follows from its width."""
 
-    def __init__(self, parent=None, min_width: int = 250, gap: int = 14):
+    GAP = 14  #: between columns and between rows
+
+    def __init__(self, parent=None, min_width: int = 250):
         super().__init__(parent)
         self._items: list = []
-        self.min_width, self.gap = min_width, gap
+        self.min_width = min_width
         self.setContentsMargins(0, 0, 0, 0)
 
     def addItem(self, item) -> None:
@@ -1006,24 +1000,24 @@ class GridFlow(QtWidgets.QLayout):
         return QtCore.QSize(self.min_width, height)
 
     def columns(self, width: int) -> int:
-        return max(1, (width + self.gap) // (self.min_width + self.gap))
+        return max(1, (width + self.GAP) // (self.min_width + self.GAP))
 
     def _arrange(self, rect, apply: bool) -> int:
         shown = [i for i in self._items if not i.isEmpty()]
         if not shown:
             return 0
         cols = self.columns(rect.width())
-        width = (rect.width() - (cols - 1) * self.gap) / cols
+        width = (rect.width() - (cols - 1) * self.GAP) / cols
         y, row_height = rect.y(), 0
         for index, item in enumerate(shown):
             col = index % cols
             if col == 0 and index:
-                y += row_height + self.gap
+                y += row_height + self.GAP
                 row_height = 0
             height = item.sizeHint().height()
             if apply:
-                left = rect.x() + round(col * (width + self.gap))
-                right = rect.x() + round(col * (width + self.gap) + width)
+                left = rect.x() + round(col * (width + self.GAP))
+                right = rect.x() + round(col * (width + self.GAP) + width)
                 item.setGeometry(QtCore.QRect(left, y, right - left, height))
             row_height = max(row_height, height)
         return y + row_height - rect.y()
@@ -1191,10 +1185,9 @@ class Tile(_Ring, QtWidgets.QWidget):
     HEIGHT = 186
     PAD = 14
 
-    def __init__(self, view: TileView | None = None, parent=None, menu: bool = True):
+    def __init__(self, parent=None):
         super().__init__(parent)
-        self.view = view or TileView("")
-        self._menu = menu
+        self.view = TileView("")
         self._pressed = False
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
         self.setMouseTracking(True)
@@ -1223,7 +1216,7 @@ class Tile(_Ring, QtWidgets.QWidget):
     def mouseReleaseEvent(self, event) -> None:
         pos = event.position() if hasattr(event, "position") else QtCore.QPointF(event.pos())
         if self._pressed and event.button() == Qt.MouseButton.LeftButton and self.rect().contains(pos.toPoint()):
-            if self._menu and self._more().contains(pos):
+            if self._more().contains(pos):
                 self.menu_requested.emit(self.mapToGlobal(self._more().bottomLeft().toPoint()))
             else:
                 self.clicked.emit()
@@ -1238,7 +1231,7 @@ class Tile(_Ring, QtWidgets.QWidget):
     def keyPressEvent(self, event) -> None:
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
             self.clicked.emit()
-        elif event.key() == Qt.Key.Key_Menu and self._menu:
+        elif event.key() == Qt.Key.Key_Menu:
             self.menu_requested.emit(self.mapToGlobal(self.rect().center()))
         else:
             super().keyPressEvent(event)
@@ -1260,7 +1253,7 @@ class Tile(_Ring, QtWidgets.QWidget):
         p.drawRoundedRect(badge, 9, 9)
         draw_icon(p, badge.adjusted(9, 9, -9, -9), v.icon, ink)
 
-        left, right = badge.right() + 12, self.width() - pad - (30 if self._menu else 0)
+        left, right = badge.right() + 12, self.width() - pad - 30
         title = scaled(self.font(), 1.08, _SEMIBOLD)
         small = scaled(self.font(), 0.92)
         fm, fs = QtGui.QFontMetricsF(title), QtGui.QFontMetricsF(small)
@@ -1279,7 +1272,7 @@ class Tile(_Ring, QtWidgets.QWidget):
         p.setPen(QtGui.QColor(t.muted))
         p.drawText(QtCore.QRectF(left, top + fm.height(), right - left, fs.height()), _flags(*_LEFT),
                    fs.elidedText(v.subtitle, Qt.TextElideMode.ElideRight, right - left))
-        if self._menu and (hover or focus):
+        if hover or focus:
             more = self._more()
             pos = self.mapFromGlobal(QtGui.QCursor.pos())
             if more.contains(QtCore.QPointF(pos)):

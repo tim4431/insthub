@@ -621,8 +621,8 @@ class ServerDialog(QtWidgets.QDialog):
 
         for edit in (self.name, self.folder, self.python):
             edit.textChanged.connect(self._update)
-        self.reach.currentIndexChanged.connect(self._reach_changed)
-        self.port.valueChanged.connect(self._reach_changed)
+        self.reach.currentIndexChanged.connect(self._update)
+        self.port.valueChanged.connect(self._update)
         self.then.currentIndexChanged.connect(self._update)
         self.dev_name.textEdited.connect(self._edited)
         self.dev_description.textEdited.connect(self._edited)
@@ -942,9 +942,6 @@ class ServerDialog(QtWidgets.QDialog):
         if path:
             self.python.setText(path)
 
-    def _reach_changed(self, *_) -> None:
-        self._update()
-
     # -- the file ------------------------------------------------------------
     def path(self) -> Path:
         if self.existing is not None:
@@ -1175,9 +1172,6 @@ class ServerDialog(QtWidgets.QDialog):
             self.window.restart_server(self.server, after=f"saved {path.name}", name=self.name.text().strip() or None)
         else:
             self.window.say(f"Saved {path.name}; restart the server to use it", 8000)
-
-
-NewServerDialog = ServerDialog  #: its older name
 
 
 # ---------------------------------------------------------------- a background service
