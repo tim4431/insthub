@@ -36,12 +36,6 @@ _MAX_IMAGES = 3
 _PLOT_POINTS = 4000  # longer traces are drawn as a min/max envelope
 
 
-def default_folder() -> Path:
-    """Where files go: $INSTHUB_DATA, else .insthub in the current directory."""
-    env = os.environ.get("INSTHUB_DATA")
-    return Path(env).expanduser() if env else Path.cwd() / ".insthub"
-
-
 @dataclasses.dataclass
 class Rendered:
     value: object  #: JSON-ready
@@ -54,7 +48,8 @@ class Renderer:
     """Turns values into JSON plus files.  Safe to use from several threads."""
 
     def __init__(self, folder: str | Path | None = None, inline: int = 64, inline_text: int = 4000):
-        self.folder = (Path(folder).expanduser() if folder else default_folder()).absolute()
+        folder = folder or os.environ.get("INSTHUB_DATA")  # else .insthub in the current directory
+        self.folder = (Path(folder).expanduser() if folder else Path.cwd() / ".insthub").absolute()
         self.inline = int(inline)  #: arrays up to this many elements are returned as lists
         self.inline_text = int(inline_text)  #: strings up to this length are returned as they are
         self._lock = threading.Lock()
@@ -180,7 +175,7 @@ class _Walk:
         if isinstance(v, np.ndarray):
             return self._array(v, path, axis)
         if isinstance(v, np.floating) and v.dtype.itemsize < 8:
-            return float(f"{float(v):.7g}")
+            return _num(v, v.dtype.itemsize)
         if isinstance(v, np.generic):
             return self.walk(v.item(), path, axis)
         if isinstance(v, (bytes, bytearray, memoryview)):
@@ -215,7 +210,7 @@ class _Walk:
         self.series.append((".".join(path), a, axis))
         if a.size <= self.r.inline:
             if a.dtype.kind == "f" and a.dtype.itemsize < 8:  # float32: no 0.30000001192092896
-                return _map(a.tolist(), lambda x: float(f"{x:.7g}"))
+                return _map(a.tolist(), lambda x: _num(x, a.dtype.itemsize))
             if a.dtype.kind in "biuf":
                 return a.tolist()
             return self.walk(a.tolist(), path, None)  # complex, text, dates: element by element
@@ -234,6 +229,7 @@ def _map(x, fn):
 
 
 def _num(x, itemsize: int) -> float:
+    """A number of `itemsize` bytes as a float, without the digits a float32 does not hold."""
     return float(x) if itemsize >= 8 else float(f"{float(x):.7g}")
 
 

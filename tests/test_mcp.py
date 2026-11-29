@@ -30,9 +30,13 @@ class ThroughRun:
         return lambda *a, **kw: self.tools.run(name, dict(signature.bind(*a, **kw).arguments))
 
 
+def make_tools(tmp_path):
+    return ThroughRun(mcp.Tools(render.Renderer(tmp_path / "data"), timeout=10))
+
+
 @pytest.fixture
 def tools(server, tmp_path):
-    return ThroughRun(mcp.Tools(render.Renderer(tmp_path / "data"), timeout=10))
+    return make_tools(tmp_path)
 
 
 def ok(reply):
@@ -407,8 +411,7 @@ def test_an_agent_that_paused_a_device_is_not_told_a_person_did(tools, server):
         ok(tools.call("synth", "$resume"))
 
 
-def test_an_agents_pause_behind_a_long_command_is_not_reported_as_failed(server, tmp_path):
-    tools = ThroughRun(mcp.Tools(render.Renderer(tmp_path / "data"), timeout=10))
+def test_an_agents_pause_behind_a_long_command_is_not_reported_as_failed(tools, server):
     slow = server.device("loopback").sleep.future(2.0)
     time.sleep(0.1)
     try:
@@ -427,7 +430,7 @@ def test_agents_see_where_a_device_is_and_what_it_is(tmp_path):
     rp = insthub.wrap(Scpi, "rp", kwargs={"host": "10.0.0.5"})
     rp.description = "the one on the optics table"
     with insthub.Server("w", [rp]):
-        tools = ThroughRun(mcp.Tools(render.Renderer(tmp_path / "data"), timeout=10))
+        tools = make_tools(tmp_path)
         listed = ok(tools.list_devices())["devices"]["rp"]
         assert listed["address"] == "10.0.0.5" and listed["description"] == "the one on the optics table"
         assert ok(tools.describe("rp"))["address"] == "10.0.0.5"
@@ -456,7 +459,7 @@ def test_a_device_is_listed_where_the_other_tools_find_it(tmp_path):
     started = [far("srva"), far("srvb")]
     try:
         (_, a), (_, b) = started
-        tools = ThroughRun(mcp.Tools(render.Renderer(tmp_path / "data"), timeout=10))
+        tools = make_tools(tmp_path)
         registry.devices_file().write_text(f'[servers]\nlabpc = "{a}"\nrig = "{b}"\n')
         listed = ok(tools.list_devices())
         assert "scope" not in listed["devices"]                              # both have one: neither is guessed

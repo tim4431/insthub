@@ -254,8 +254,9 @@ compare two traces, it loads the file with `numpy.load` in its own Python.
 | complex numbers | `"(1+2j)"` |
 
 With `plot=true` the arrays in the result are also drawn as one small picture
-(640×360 pixels per panel), which the agent sees. Traces share one plot, and images
-(2-D arrays) get panels of their own. The x axis comes from the same
+(640×360 pixels, or 400×360 per panel when there are several), which the
+agent sees. Traces share one plot, and images (2-D arrays) get panels of
+their own. The x axis comes from the same
 conventions `insthub view` uses: `t0`/`dt`, or `x0`/`dx` with
 `xlabel`/`xunit`, and `unit` for the values. They are taken from a stream
 frame's meta, or from the fields next to the array in a returned dataclass or

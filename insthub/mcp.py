@@ -59,7 +59,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import __version__, client, extensions, registry
+from . import __version__, client, extensions, recipes, registry
 from .device import ABOUT, busy_with
 from .errors import BusError, DevicePaused, RemoteError
 from .render import Renderer
@@ -84,6 +84,13 @@ recipe's code, and refuses a recipe that uses what is marked dangerous (only the
 Results are JSON. Arrays longer than 64 elements, long text and bytes are saved to files and summarized as \
 {"array": "float32[1001]", "min": ..., "max": ..., "file": ...}; load them with numpy.load(file). plot=true \
 adds a PNG of the arrays. To pass saved data back to a device, use {"$file": path} as an argument value."""
+
+_AGENT = "an AI agent (insthub mcp)"  #: how a pause made through `call(device, "$pause")` is labelled
+# What an agent is told to do about a paused device, after the refusal
+_PAUSED = ("A person paused it, usually to use the instrument by hand: tell the user, and do not resume it "
+           "unless they ask you to.")
+_PAUSED_BY_AGENT = ("An AI agent paused it, perhaps you at the user's request: resume it ($resume) only if this "
+                    "conversation paused it and is done with what the pause was for; else tell the user.")
 
 _DEVICE = {"type": "string", "description": "Device name, as listed by list_devices."}
 _PLOT = {"type": "boolean", "default": False, "description": "Also return a PNG plot of the arrays in the result."}
@@ -388,8 +395,6 @@ class Tools:
         return self._reply(out, f"{device}-describe", False)
 
     def run_recipe(self, name: str, params=None, timeout: float | None = None, plot: bool = False) -> Reply:
-        from . import recipes
-
         try:
             recipe = recipes.find(name, any_file=False)  # (a path only for a file of the recipes describe lists)
         except recipes.RecipeError:
@@ -505,8 +510,7 @@ class Tools:
         end = time.monotonic() + float(timeout)
         try:
             with bus.subscribe(stream, retained=fresh == 0) as sub:
-                frame = sub.get(max(0.0, end - time.monotonic()))
-                for _ in range(fresh - 1):
+                for _ in range(max(1, fresh)):  # (fresh=0: the retained frame)
                     frame = sub.get(max(0.0, end - time.monotonic()))
         except TimeoutError:
             now = bus.describe()
@@ -560,8 +564,6 @@ def _paused_problems(problems: list, devices, described: dict) -> tuple[list, li
 def _listed_file(path: str) -> bool:
     """Whether `path` is a file of the recipes describe lists: one of the user's folder, or of a usable
     extension (as recipes.find(any_file=False) accepts)."""
-    from . import extensions, recipes
-
     try:
         file = Path(path).expanduser().resolve()
         listed = [*recipes.your_files(), *(p for ext in extensions.discover() if ext.usable for p in ext.recipes)]
@@ -586,8 +588,6 @@ def _recipes(device: str) -> dict:
     """The recipes that use a device (as recipes.for_device), for agents, by the name run_recipe runs
     each by (_run_name): their titles, parameters, files and devices.  Finding them never makes
     describe fail: none are listed then."""
-    from . import recipes
-
     try:
         found, _ = recipes.available()
         return {_run_name(r, found): _drop_empty({
@@ -603,8 +603,6 @@ def _run_name(recipe, found: list) -> str:
     """The name that runs a recipe (recipes.find()): its full name (FILE.function), unless another
     recipe has that full name too and find() would run that one (yours, of several) or ask which:
     then its path, "path/to/FILE.py:function"."""
-    from . import recipes
-
     name = recipes.runs_as(recipe, found)
     return recipe.full_name if name in (recipe.name, recipe.full_name) else name
 
@@ -663,15 +661,6 @@ def _drop_empty(d: dict) -> dict:
 
 def _json(value) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
-
-
-_PAUSED = ("A person paused it, usually to use the instrument by hand: tell the user, and do not resume it "
-           "unless they ask you to.")
-
-
-_AGENT = "an AI agent (insthub mcp)"  #: how a pause made through `call(device, "$pause")` is labelled
-_PAUSED_BY_AGENT = ("An AI agent paused it, perhaps you at the user's request: resume it ($resume) only if this "
-                    "conversation paused it and is done with what the pause was for; else tell the user.")
 
 
 def _error_text(e: BaseException) -> str:
@@ -820,7 +809,7 @@ class StdioServer:
         self._send({"jsonrpc": "2.0", "id": mid, "result": result})
 
     def _send(self, msg: dict) -> None:
-        data = json.dumps(msg, ensure_ascii=False, default=str) + "\n"
+        data = _json(msg) + "\n"
         with self._write_lock:
             try:
                 self._writer.write(data)
