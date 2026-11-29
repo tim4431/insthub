@@ -28,7 +28,7 @@ def _isolated_bus(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("INSTHUB_DEVICES", str(path / "devices.toml"))
     monkeypatch.setenv("INSTHUB_EXTENSIONS", "none")
     monkeypatch.setenv("INSTHUB_RECIPES", str(path / "recipes"))
-    insthub.client._remote_seen[0] = float("-inf")  # what servers on other computers said: asked again
+    insthub.registry._remote_seen[0] = float("-inf")  # what servers on other computers said: asked again
     yield
     insthub.close_all()
     for server in insthub.server.local_servers():

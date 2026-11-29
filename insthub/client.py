@@ -34,6 +34,7 @@ from .errors import (
     UnknownCommand,
     build_exception,
 )
+from .registry import _place, discover, locate
 
 _log = logging.getLogger("insthub")
 
@@ -915,144 +916,10 @@ def _pooled(address: str, connect_timeout: float = 5.0) -> Client:
     return client
 
 
-def _nearest(addresses: list[str]) -> str:
-    """Of the addresses of one server, the one to use: in this process or on this computer, else TCP."""
-    return next((a for a in addresses if not a.startswith("tcp://")), addresses[0])
-
-
-def locate(name: str) -> str:
-    """Address of the server hosting the device `name`: this process first, then
-    the servers running on this machine, then the static table (registry.py), then
-    the servers on other computers that the static table names (asked which devices
-    they have: see discover), as _place() says."""
-    return _place(name, discover(), registry.static_devices,
-                  lambda: [e for e in _remote_servers(fresh=_REMOTE_FRESH) if not e.get("error")])
-
-
-def _place(name: str, here: list[dict], static, remote) -> str:
-    """Where the device `name` is, by the one rule that locate(), states() and the agents'
-    list_devices follow: in this process (the first server there that has it); else on this
-    computer (`here`: discover()'s entries without `remote`), if one server has it; else where
-    the static table says (`static()`: devices.toml's [devices]); else on another computer
-    (`remote()`: discover(remote=True)'s entries of the servers elsewhere that answered), if one
-    server has it.  `static` and `remote` are called only if the device is not here.  Raises
-    DeviceNotFound if two servers here, or two elsewhere, have one (ambiguous), or none does, and
-    BusError if devices.toml cannot be read."""
-    hosts = [e for e in here if name in e.get("devices", ())]
-    inproc = next((e["address"] for e in hosts if e["address"].startswith("inproc://")), None)
-    if inproc is not None:
-        return inproc
-    if len(hosts) > 1:
-        raise DeviceNotFound(f"device name {name!r} is ambiguous: servers "
-                             f"{[e['server'] for e in hosts]} all have one; pass address=")
-    if hosts:
-        return hosts[0]["address"]
-    table = static()
-    if name in table:
-        return table[name]
-    elsewhere = remote()
-    hosts = [e for e in elsewhere if name in e.get("devices", ())]
-    if len(hosts) > 1:
-        raise DeviceNotFound(f"device name {name!r} is ambiguous: servers on other computers "
-                             f"{[e['address'] for e in hosts]} all have one; pass address=")
-    if hosts:
-        return hosts[0]["address"]
-    known = sorted({d for s in [*here, *elsewhere] for d in s.get("devices", ())} | set(table))
-    raise DeviceNotFound(f"no device {name!r} on the bus (known devices: {', '.join(known) or 'none'}; "
-                         "is its server running?)")
-
-
 def device(name: str, address: str | None = None, *, timeout: float | None = None) -> DeviceProxy:
     """A proxy for the device `name`, wherever it is hosted.  Connections are
     shared: asking for ten devices of one server opens one socket."""
     return _pooled(address or locate(name)).device(name, timeout=timeout)
-
-
-def discover(remote: bool = False) -> list[dict]:
-    """The servers visible from here, in this process and on this machine: their registry
-    entries (for one in this process, what its entry would say; see Server._entry), each with
-    "address", the one of its "addresses" to connect to from here.
-
-    With `remote`, also the servers on other computers that the static table names
-    (registry.remote_addresses), all asked at once: what each says about itself ("server",
-    "pid" there, "devices", "version", "features", ...) with "remote": True, and as "address"
-    (and "addresses") the address it was reached at.  A server is listed once, however many
-    addresses reach it: one of this computer that devices.toml names too (by an address of this
-    computer's network) is listed as this computer's.  One that does not answer within about a
-    second has "error" (why), "server" None, and as "devices" those the static table lists
-    there; if devices.toml itself cannot be read, one entry says so in "error", with "address"
-    None."""
-    found = [{**srv._entry(), "addresses": [f"inproc://{srv.name}", *srv.addresses]}
-             for srv in _server.local_servers()]
-    names = {f["server"] for f in found}
-    found += [s for s in registry.servers() if s.get("server") not in names]
-    for entry in found:
-        entry["address"] = _nearest(entry["addresses"])
-    if remote:
-        here = {address for f in found for address in f["addresses"]}
-        found += _distinct([e for e in _remote_servers() if e["address"] not in here],
-                           {registry.identity(f) for f in found})
-    return found
-
-
-_REMOTE_TIMEOUT = 1.0  #: seconds a server on another computer may take to answer when it is looked for
-_REMOTE_FRESH = 5.0  #: seconds locate() believes what those servers said about their devices
-_remote_lock = threading.Lock()
-_remote_seen: list = [float("-inf"), None, []]  # [when, the servers devices.toml named, what they said]
-
-
-def _remote_servers(fresh: float = 0.0) -> list[dict]:
-    """What each server on another computer that the static table names says about itself
-    (see discover), asked in parallel, each server once; unless the same servers were asked
-    less than `fresh` seconds ago."""
-    try:
-        listed = registry.remote_addresses()
-    except BusError as e:  # devices.toml cannot be read: said as for a server that does not answer
-        return [_unanswered(None, [], str(e))]
-    with _remote_lock:
-        when, named, found = _remote_seen
-        if named == listed and time.monotonic() - when < fresh:
-            return found
-    found = []
-    if listed:
-        from concurrent.futures import ThreadPoolExecutor  # here: only programs that look further use it
-
-        with ThreadPoolExecutor(min(16, len(listed)), thread_name_prefix="insthub:remote") as pool:
-            found = _distinct(pool.map(_ask_remote, listed, listed.values()), set())
-    with _remote_lock:
-        _remote_seen[:] = [time.monotonic(), listed, found]
-    return found
-
-
-def _ask_remote(address: str, listed: list[str]) -> dict:
-    """What the server at an address on another computer says about itself (its hello), on a
-    connection of its own that is closed at once: looking at a server keeps nothing open to it."""
-    try:
-        with connect(address, connect_timeout=_REMOTE_TIMEOUT) as client:
-            hello = client.hello
-    except (BusError, OSError, ValueError) as e:  # (ValueError: not an address)
-        return _unanswered(address, listed, str(e))
-    return {**hello, "addresses": [address], "address": address, "remote": True}
-
-
-def _unanswered(address: str | None, devices: list[str], why: str) -> dict:
-    """discover()'s entry for a server elsewhere that could not be asked (address None: devices.toml
-    could not be read)."""
-    return {"server": None, "pid": None, "devices": devices, "addresses": [address] if address else [],
-            "address": address, "remote": True, "error": why}
-
-
-def _distinct(entries, seen: set) -> list[dict]:
-    """The entries of servers whose identity (registry.identity) is not in `seen`, each server
-    once: one that answers at two addresses is one server.  Entries with "error" all stay."""
-    kept = []
-    for entry in entries:
-        if not entry.get("error"):
-            if registry.identity(entry) in seen:
-                continue
-            seen.add(registry.identity(entry))
-        kept.append(entry)
-    return kept
 
 
 def states(names=None, timeout: float = 2.0, address: str | None = None) -> dict:

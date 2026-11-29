@@ -296,7 +296,7 @@ def test_states_and_info_keep_to_their_time_limits(server, monkeypatch):
 
 
 def test_the_servers_elsewhere_are_asked_at_once(monkeypatch):
-    monkeypatch.setattr(client, "_REMOTE_TIMEOUT", 0.5)
+    monkeypatch.setattr(registry, "_REMOTE_TIMEOUT", 0.5)
     with (socket.create_server(("127.0.0.1", 0)) as a, socket.create_server(("127.0.0.1", 0)) as b,
           socket.create_server(("127.0.0.1", 0)) as c):                   # each accepts, and never says hello
         registry.devices_file().write_text("[servers]\n" + "".join(
@@ -418,8 +418,8 @@ def test_a_broken_devices_toml_is_named_and_the_rest_still_works(server, capsys)
 def test_this_computer_is_looked_at_first(server, monkeypatch, capsys):
     registry.devices_file().write_text('[servers]\nlabpc = "tcp://h:1"\n')
     asked = []
-    monkeypatch.setattr(client, "_ask_remote", lambda address, listed: asked.append(address) or (
-        client._unanswered(address, listed, "no answer")))
+    monkeypatch.setattr(registry, "_ask_remote", lambda address, listed: asked.append(address) or (
+        registry._unanswered(address, listed, "no answer")))
     for name in ("t", "scope"):                                            # a server here, a device here
         code, out, _ = run(capsys, "logs", name, "-n", "1")
         assert code == 0 and out
@@ -429,7 +429,7 @@ def test_this_computer_is_looked_at_first(server, monkeypatch, capsys):
 
 
 def test_a_server_elsewhere_that_says_nothing_is_given_up_on(monkeypatch):
-    monkeypatch.setattr(client, "_REMOTE_TIMEOUT", 0.2)
+    monkeypatch.setattr(registry, "_REMOTE_TIMEOUT", 0.2)
     with socket.create_server(("127.0.0.1", 0)) as silent:                 # accepts, and never says hello
         registry.devices_file().write_text(f'[servers]\nmute = "tcp://127.0.0.1:{silent.getsockname()[1]}"\n')
         start = time.monotonic()
@@ -446,13 +446,13 @@ def test_locate_believes_what_servers_elsewhere_said_for_a_few_seconds(monkeypat
         return {"server": "labpc", "pid": 1, "started": 1.0, "devices": ["laser"], "addresses": [address],
                 "address": address, "remote": True}
 
-    monkeypatch.setattr(client, "_ask_remote", ask)
+    monkeypatch.setattr(registry, "_ask_remote", ask)
     assert insthub.locate("laser") == "tcp://h:1" and len(asked) == 1
     assert insthub.locate("laser") == "tcp://h:1" and len(asked) == 1     # within 5 s: what it said
     with pytest.raises(insthub.DeviceNotFound, match="known devices: laser"):
         insthub.locate("nothing")                                          # a miss too
     assert len(asked) == 1
-    client._remote_seen[0] -= client._REMOTE_FRESH                         # 5 s later
+    registry._remote_seen[0] -= registry._REMOTE_FRESH                     # 5 s later
     assert insthub.locate("laser") == "tcp://h:1" and len(asked) == 2
     registry.devices_file().write_text('[servers]\nlabpc = "tcp://h:2"\n')  # devices.toml changed: asked at once
     assert insthub.locate("laser") == "tcp://h:2" and asked[-1] == "tcp://h:2"

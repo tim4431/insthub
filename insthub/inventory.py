@@ -479,7 +479,7 @@ class Server:
     @property
     def address(self) -> str | None:
         """The address the window talks to: the Unix socket, else TCP, else in-process.  Not the order
-        of client._nearest, which prefers a server's address in this process: the window hands this
+        of registry._nearest, which prefers a server's address in this process: the window hands this
         address to the programs it starts for a device (its live view, a UI), which only a socket
         reaches."""
         for prefix in ("ipc://", "tcp://", "inproc://"):

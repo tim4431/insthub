@@ -466,7 +466,7 @@ def test_a_device_is_listed_where_the_other_tools_find_it(tmp_path):
         assert any("device name 'scope' is ambiguous: servers on other computers" in n for n in listed["notes"])
         assert "is ambiguous" in failed(tools.describe("scope"))             # as the other tools say
         registry.devices_file().write_text(f'[servers]\nlabpc = "{a}"\n\n[devices]\nscope = "{b}"\n')
-        insthub.client._remote_seen[0] = float("-inf")                       # (devices.toml changed)
+        insthub.registry._remote_seen[0] = float("-inf")                     # (devices.toml changed)
         listed = ok(tools.list_devices())
         assert listed["devices"]["scope"]["server"] == "srvb"                 # [devices] places it: no question
         assert not any("'scope'" in n for n in listed["notes"]) and "synth" not in listed["devices"]
