@@ -294,6 +294,14 @@ def read_config(text: str, base: str | Path | None = None) -> tuple[dict, list[D
     if not isinstance(server, dict) or not isinstance(devices, dict) or \
             any(not isinstance(t, dict) for t in devices.values()):
         raise ValueError("this is not an insthub server's config (its [server] and [devices.NAME] are not tables)")
+
+    def field(spec, key, value, inside=False):
+        spec.args[key] = spec.loaded[key] = _text(value)
+        if isinstance(value, str):
+            spec.strings.add(key)
+        if inside:
+            spec.in_kwargs.add(key)
+
     specs = []
     for name, table in devices.items():
         spec = DeviceSpec(name, str(table.get("driver", "")), str(table.get("path", "")), table.get("lazy") is True,
@@ -304,14 +312,6 @@ def read_config(text: str, base: str | Path | None = None) -> tuple[dict, list[D
         known = spec.known = None if arguments is None else {arg for arg, _, _ in arguments}
         known = known or set()
         extra, kwargs = [], table.get("kwargs") if isinstance(table.get("kwargs"), dict) else {}
-
-        def field(spec, key, value, inside=False):
-            spec.args[key] = spec.loaded[key] = _text(value)
-            if isinstance(value, str):
-                spec.strings.add(key)
-            if inside:
-                spec.in_kwargs.add(key)
-
         for key, value in table.items():  # insthub's keys (driver, close, ...) never fill an argument's field
             if (key in _SHOWN and (key != "description" or isinstance(value, str))) or \
                     (key == "kwargs" and isinstance(value, dict)):
@@ -387,6 +387,13 @@ def _browse_row(edit: QtWidgets.QLineEdit, slot) -> QtWidgets.QWidget:
     return row
 
 
+def _browse_python(parent: QtWidgets.QWidget, edit: QtWidgets.QLineEdit) -> None:
+    """Choose a Python interpreter for `edit`, from the folder of the one it names."""
+    path, _ = QtWidgets.QFileDialog.getOpenFileName(parent, "Python interpreter", str(Path(edit.text()).parent))
+    if path:
+        edit.setText(path)
+
+
 def _form() -> QtWidgets.QFormLayout:
     form = QtWidgets.QFormLayout()
     form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
@@ -427,7 +434,6 @@ class ServerDialog(QtWidgets.QDialog):
                  add: bool = False):
         super().__init__(window)
         self.window = window
-        adding = add  # (below, `add` is the Add button)
         self.existing = Path(path).expanduser() if path else None
         self.server = server  #: inventory.Server of a running (or installed) server, when editing its file
         self._server_python = server_python(server) if server is not None else None
@@ -435,6 +441,7 @@ class ServerDialog(QtWidgets.QDialog):
         self._known_args: list | None = None  #: constructor_args of the driver shown
         self._extra_for: tuple | None = None  #: what the completions of more keys were made for
         self._loading = False
+        self._shown = ""  #: the text the preview was last given
         if self.existing is not None:
             self._original = tomlfile.read(self.existing)
             table, self.devices = read_config(self._original, self.existing.parent)
@@ -446,6 +453,56 @@ class ServerDialog(QtWidgets.QDialog):
             if self.existing else "New server"
         self.setWindowTitle(title)
 
+        area, content = ui.scroll_page(margins=(0, 0, 8, 0), spacing=14)
+        for widget in (self._server_card(), self._devices_card(), self._running_card()):
+            content.addWidget(widget)
+        content.addStretch(1)
+        columns = QtWidgets.QHBoxLayout()
+        columns.setSpacing(20)
+        columns.addWidget(area, 1)
+        columns.addWidget(self._file_side())
+
+        self.create = ui.button("Save" if self.existing else "Create", "check", kind="primary", slot=self._create)
+        cancel = ui.button("Cancel", slot=self.reject)
+        bottom = QtWidgets.QHBoxLayout()
+        bottom.addStretch(1)
+        bottom.addWidget(cancel)
+        bottom.addWidget(self.create)
+        outer = QtWidgets.QVBoxLayout(self)
+        outer.setContentsMargins(22, 20, 22, 18)
+        outer.setSpacing(14)
+        outer.addWidget(ui.label(title, "h1"))
+        outer.addWidget(ui.label(
+            "Only what you change is written into the file; its comments, and everything else, stay as they are. "
+            "The server reads it when it starts." if self.existing else
+            "A server holds the connections to its instruments. Choose its devices; the config file is written "
+            "for you, and you can edit it later.", "muted", wrap=True))
+        outer.addLayout(columns, 1)
+        outer.addLayout(bottom)
+        self.resize(1200, 780)
+
+        for edit in (self.name, self.folder, self.python):
+            edit.textChanged.connect(self._update)
+        self.reach.currentIndexChanged.connect(self._update)
+        self.port.valueChanged.connect(self._update)
+        self.then.currentIndexChanged.connect(self._update)
+        self.dev_name.textEdited.connect(self._edited)
+        self.dev_description.textEdited.connect(self._edited)
+        self.driver.currentTextChanged.connect(self._driver_changed)
+        self.driver.activated.connect(self._offer_chosen)
+        self.dev_folder.textEdited.connect(self._driver_changed)
+        self.open_now.toggled.connect(self._edited)
+        self.extra.textChanged.connect(self._edited)
+        self._refill_list()
+        names = [d.name for d in self.devices]
+        row = names.index(select) if select in names else 0
+        self.list.setCurrentRow(row)
+        self._select(row)
+        if add:  # a new device, to fill in
+            self._add()
+
+    def _server_card(self) -> QtWidgets.QFrame:
+        """Its name, the folder it is saved in, and who may reach it."""
         self.name = QtWidgets.QLineEdit(str(self._server_table.get("name") or
                                             (self.existing.stem if self.existing else "lab")))
         self.folder = QtWidgets.QLineEdit(str(self.existing.parent if self.existing else servers_folder()))
@@ -465,7 +522,7 @@ class ServerDialog(QtWidgets.QDialog):
         reach.setSpacing(8)
         reach.addWidget(self.reach, 1)
         reach.addWidget(self.port)
-        server_card, box = ui.card()
+        card, box = ui.card()
         box.addWidget(ui.label("Server", "h2"))
         form = _form()
         form.addRow(ui.label("Name", "label"), self.name)
@@ -476,7 +533,10 @@ class ServerDialog(QtWidgets.QDialog):
         form.addRow(ui.label("Saved in", "label"), folder_row)
         form.addRow(ui.label("Reached from", "label"), reach)
         box.addLayout(form)
+        return card
 
+    def _devices_card(self) -> QtWidgets.QFrame:
+        """The list of its devices, and the fields of the one chosen there."""
         self.list = QtWidgets.QListWidget()
         self.list.setProperty("card", True)
         self.list.setFixedWidth(150)
@@ -500,7 +560,7 @@ class ServerDialog(QtWidgets.QDialog):
         self.offers = _Offers(self.driver)
         self.driver.setModel(self.offers)
         self.offers.add(extensions.load(extensions.OWN, "insthub"))  # at once; the others once they are found
-        window.submit(window.actions, extensions.discover, self._found)
+        self.window.submit(self.window.actions, extensions.discover, self._found)
         self.driver.lineEdit().setPlaceholderText("module:Class, e.g. mydriver:PowerSupply")
         driver_row = QtWidgets.QHBoxLayout()
         driver_row.setSpacing(8)
@@ -542,9 +602,9 @@ class ServerDialog(QtWidgets.QDialog):
         right.addLayout(editor)
         right.addLayout(args)
         right.addStretch(1)
-        devices_card, box2 = ui.card()
-        box2.addWidget(ui.label("Devices", "h2"))
-        box2.addWidget(ui.label("One per instrument. Each needs a driver: a Python class that talks to it.", "muted",
+        card, box = ui.card()
+        box.addWidget(ui.label("Devices", "h2"))
+        box.addWidget(ui.label("One per instrument. Each needs a driver: a Python class that talks to it.", "muted",
                                 wrap=True))
         split = QtWidgets.QHBoxLayout()
         split.setSpacing(18)
@@ -553,31 +613,33 @@ class ServerDialog(QtWidgets.QDialog):
         self.device_editor.setLayout(right)
         right.setContentsMargins(0, 0, 0, 0)
         split.addWidget(self.device_editor, 1)
-        box2.addLayout(split)
+        box.addLayout(split)
+        return card
 
+    def _running_card(self) -> QtWidgets.QFrame:
+        """What saving it is followed by: how to start it (a new server), or a restart."""
         self.python = QtWidgets.QLineEdit(sys.executable)
         self._python_set = sys.executable  #: what the dialog put there (another text: chosen by hand, see _fit_python)
         self.then = QtWidgets.QComboBox()
         self.login = ui.Switch(True)
         self.login.setToolTip("Start the service at every login (and at boot, with lingering on)")
-        running_card, box3 = ui.card()
-        box3.addWidget(ui.label("After saving" if self.existing else "Running it", "h2"))
-        form3 = _form()
-        self.python_row = _browse_row(self.python, self._browse_python)
+        card, box = ui.card()
+        box.addWidget(ui.label("After saving" if self.existing else "Running it", "h2"))
+        form = _form()
+        self.python_row = _browse_row(self.python, lambda: _browse_python(self, self.python))
         if not self.existing:
-            form3.addRow(ui.label("Python", "label"), self.python_row)
-        form3.addRow(ui.label("Then", "label"), self.then)
+            form.addRow(ui.label("Python", "label"), self.python_row)
+        form.addRow(ui.label("Then", "label"), self.then)
         self.login_label = ui.label("Start at login", "label")
-        form3.addRow(self.login_label, self.login)
-        box3.addLayout(form3)
+        form.addRow(self.login_label, self.login)
+        box.addLayout(form)
         self.then_note = ui.label("", "small", wrap=True)
-        box3.addWidget(self.then_note)
+        box.addWidget(self.then_note)
         self._fill_then()
+        return card
 
-        area, content = ui.scroll_page(margins=(0, 0, 8, 0), spacing=14)
-        for widget in (server_card, devices_card, running_card):
-            content.addWidget(widget)
-        content.addStretch(1)
+    def _file_side(self) -> QtWidgets.QWidget:
+        """The file as saving writes it, what saving removes, and what is wrong."""
         self.file_label = ui.label("", "label")
         self.preview = CodeEdit("toml", read_only=True)
         self.removed = ui.label("", "small", wrap=True, select=True)  # the lines saving removes
@@ -592,52 +654,10 @@ class ServerDialog(QtWidgets.QDialog):
         file_side.addWidget(self.preview, 1)
         file_side.addWidget(self.removed)
         file_side.addWidget(self.problem)
-        columns = QtWidgets.QHBoxLayout()
-        columns.setSpacing(20)
-        columns.addWidget(area, 1)
         preview_side = QtWidgets.QWidget()
         preview_side.setLayout(file_side)
         preview_side.setFixedWidth(400)
-        columns.addWidget(preview_side)
-
-        self.create = ui.button("Save" if self.existing else "Create", "check", kind="primary", slot=self._create)
-        cancel = ui.button("Cancel", slot=self.reject)
-        bottom = QtWidgets.QHBoxLayout()
-        bottom.addStretch(1)
-        bottom.addWidget(cancel)
-        bottom.addWidget(self.create)
-        outer = QtWidgets.QVBoxLayout(self)
-        outer.setContentsMargins(22, 20, 22, 18)
-        outer.setSpacing(14)
-        outer.addWidget(ui.label(title, "h1"))
-        outer.addWidget(ui.label(
-            "Only what you change is written into the file; its comments, and everything else, stay as they are. "
-            "The server reads it when it starts." if self.existing else
-            "A server holds the connections to its instruments. Choose its devices; the config file is written "
-            "for you, and you can edit it later.", "muted", wrap=True))
-        outer.addLayout(columns, 1)
-        outer.addLayout(bottom)
-        self.resize(1200, 780)
-
-        for edit in (self.name, self.folder, self.python):
-            edit.textChanged.connect(self._update)
-        self.reach.currentIndexChanged.connect(self._update)
-        self.port.valueChanged.connect(self._update)
-        self.then.currentIndexChanged.connect(self._update)
-        self.dev_name.textEdited.connect(self._edited)
-        self.dev_description.textEdited.connect(self._edited)
-        self.driver.currentTextChanged.connect(self._driver_changed)
-        self.driver.activated.connect(self._offer_chosen)
-        self.dev_folder.textEdited.connect(self._driver_changed)
-        self.open_now.toggled.connect(self._edited)
-        self.extra.textChanged.connect(self._edited)
-        self._refill_list()
-        names = [d.name for d in self.devices]
-        row = names.index(select) if select in names else 0
-        self.list.setCurrentRow(row)
-        self._select(row)
-        if adding:  # a new device, to fill in
-            self._add()
+        return preview_side
 
     def _fill_then(self) -> None:
         """What may follow the saving: for a new server, how to start it; for an existing file,
@@ -937,11 +957,6 @@ class ServerDialog(QtWidgets.QDialog):
         if path:
             self.folder.setText(path)
 
-    def _browse_python(self) -> None:
-        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Python interpreter", str(Path(self.python.text()).parent))
-        if path:
-            self.python.setText(path)
-
     # -- the file ------------------------------------------------------------
     def path(self) -> Path:
         if self.existing is not None:
@@ -963,11 +978,10 @@ class ServerDialog(QtWidgets.QDialog):
         """What saving changes in the file: (first, changes, renames), `first` the devices removed
         whose name another one takes (renamed to it, or added), removed before the rest, and the
         rest as tomlfile.edit takes it.  Only devices changed in the dialog are looked at, and in
-        them only what differs."""
+        them only what differs.  text() checks the names first."""
         old = tomllib.loads(self._original)
         out, renames, first = {}, {}, {}
         name = self.name.text().strip()
-        registry.check_name(name, "server name")
         server = {}
         if name != (self._server_table.get("name") or self.existing.stem):
             server["name"] = name
@@ -976,9 +990,6 @@ class ServerDialog(QtWidgets.QDialog):
             server["tcp"] = tcp
         if server:
             out[("server",)] = server
-        names = [d.name for d in self.devices]
-        if len(set(names)) != len(names):
-            raise ValueError("two devices have the same name")
         before = old.get("devices", {})
         kept = {d.was for d in self.devices if d.was is not None}
         taken = {d.name for d in self.devices}
@@ -1014,19 +1025,19 @@ class ServerDialog(QtWidgets.QDialog):
 
     def text(self) -> str:
         """The file as it will be, or ValueError saying what is wrong."""
+        name = self.name.text().strip()
+        registry.check_name(name, "server name")
+        names = [d.name for d in self.devices]
+        if len(set(names)) != len(names):
+            raise ValueError("two devices have the same name")
         if self.existing is not None:
             first, changes, renames = self.changes()
             text = tomlfile.edit(self._original, first) if first else self._original
             return tomlfile.edit(text, changes, renames)
-        name = self.name.text().strip()
-        registry.check_name(name, "server name")
         server: dict = {"name": name}
         tcp = _tcp(self.reach.currentData(), self.port.value())
         if tcp is not None:
             server["tcp"] = tcp
-        names = [d.name for d in self.devices]
-        if len(set(names)) != len(names):
-            raise ValueError("two devices have the same name")
         return config.dump(server, {d.name: d.table() for d in self.devices}, comment=(
             f"The insthub server \"{name}\", written by insthub gui; edit it freely.\n"
             f"Start it, in this folder, with:  insthub serve {self.path().name}"))
@@ -1088,7 +1099,7 @@ class ServerDialog(QtWidgets.QDialog):
         try:
             text = self.text()
             # (compared with what it was given, not toPlainText(): Qt turns a no-break space into a space)
-            shown, now = getattr(self, "_shown", ""), text.replace("\r\n", "\n")
+            shown, now = self._shown, text.replace("\r\n", "\n")
             if shown != now:
                 bar = self.preview.verticalScrollBar()
                 at = bar.value()  # the preview stays where it was scrolled to ...
@@ -1190,7 +1201,7 @@ class ServiceDialog(QtWidgets.QDialog):
         form = _form()
         form.addRow(ui.label("Server", "label"), _browse_row(self.target, self._browse_target))
         form.addRow(ui.label("Name", "label"), self.name)
-        form.addRow(ui.label("Python", "label"), _browse_row(self.python, self._browse_python))
+        form.addRow(ui.label("Python", "label"), _browse_row(self.python, lambda: _browse_python(self, self.python)))
         self.login = ui.Switch(True)
         self.login.setToolTip("Off: it runs until you stop it (or, with lingering off, you log out), and you "
                               "start it again from its page")
@@ -1223,11 +1234,6 @@ class ServiceDialog(QtWidgets.QDialog):
                                                         "insthub servers (*.toml *.py)")
         if path:
             self.target.setText(path)
-
-    def _browse_python(self) -> None:
-        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Python interpreter", str(Path(self.python.text()).parent))
-        if path:
-            self.python.setText(path)
 
     def _guess(self, text: str) -> None:
         path = Path(text.strip()).expanduser()

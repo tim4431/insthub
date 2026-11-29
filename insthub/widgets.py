@@ -1027,8 +1027,7 @@ class GridFlow(QtWidgets.QLayout):
         current = [i.widget() for i in self._items]
         if current == widgets:
             return
-        while self._items:
-            self.takeAt(0)
+        self._items.clear()
         for widget in widgets:
             self.addWidget(widget)
         self.invalidate()
@@ -1176,21 +1175,17 @@ class TileView:
     chips: tuple = ()  #: short texts in a row under the message (a recipe's parameters)
 
 
-class Tile(_Ring, QtWidgets.QWidget):
-    """A card painted from a TileView.  A click (or Enter) emits `clicked`; the
-    "..." in its corner, a right click or the menu key emit `menu_requested`."""
+class _Card(_Ring, QtWidgets.QWidget):
+    """A tile-sized place to click: a click on it, Enter or Space emit `clicked` (`_released` says
+    what a click at a point does)."""
 
     clicked = Signal()
-    menu_requested = Signal(object)  # the global position (QPoint) for the menu
-    HEIGHT = 186
-    PAD = 14
+    HEIGHT = 186  #: of every tile
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.view = TileView("")
         self._pressed = False
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
-        self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
@@ -1198,6 +1193,38 @@ class Tile(_Ring, QtWidgets.QWidget):
 
     def sizeHint(self) -> QtCore.QSize:
         return QtCore.QSize(280, self.HEIGHT)
+
+    def mousePressEvent(self, event) -> None:
+        self._pressed = event.button() == Qt.MouseButton.LeftButton
+        event.accept()
+
+    def mouseReleaseEvent(self, event) -> None:
+        pos = event.position() if hasattr(event, "position") else QtCore.QPointF(event.pos())
+        if self._pressed and event.button() == Qt.MouseButton.LeftButton and self.rect().contains(pos.toPoint()):
+            self._released(pos)
+        self._pressed = False
+
+    def _released(self, pos: QtCore.QPointF) -> None:
+        self.clicked.emit()
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self.clicked.emit()
+        else:
+            super().keyPressEvent(event)
+
+
+class Tile(_Card):
+    """A card painted from a TileView.  A click (or Enter) emits `clicked`; the
+    "..." in its corner, a right click or the menu key emit `menu_requested`."""
+
+    menu_requested = Signal(object)  # the global position (QPoint) for the menu
+    PAD = 14
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.view = TileView("")
+        self.setMouseTracking(True)
 
     def set_view(self, view: TileView) -> None:
         if view != self.view:
@@ -1209,18 +1236,11 @@ class Tile(_Ring, QtWidgets.QWidget):
     def _more(self) -> QtCore.QRectF:
         return QtCore.QRectF(self.width() - self.PAD - 26, self.PAD - 2, 26, 26)
 
-    def mousePressEvent(self, event) -> None:
-        self._pressed = event.button() == Qt.MouseButton.LeftButton
-        event.accept()
-
-    def mouseReleaseEvent(self, event) -> None:
-        pos = event.position() if hasattr(event, "position") else QtCore.QPointF(event.pos())
-        if self._pressed and event.button() == Qt.MouseButton.LeftButton and self.rect().contains(pos.toPoint()):
-            if self._more().contains(pos):
-                self.menu_requested.emit(self.mapToGlobal(self._more().bottomLeft().toPoint()))
-            else:
-                self.clicked.emit()
-        self._pressed = False
+    def _released(self, pos: QtCore.QPointF) -> None:
+        if self._more().contains(pos):
+            self.menu_requested.emit(self.mapToGlobal(self._more().bottomLeft().toPoint()))
+        else:
+            self.clicked.emit()
 
     def mouseMoveEvent(self, event) -> None:
         self.update()  # the hover ring of the "..."
@@ -1229,9 +1249,7 @@ class Tile(_Ring, QtWidgets.QWidget):
         self.menu_requested.emit(event.globalPos())
 
     def keyPressEvent(self, event) -> None:
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
-            self.clicked.emit()
-        elif event.key() == Qt.Key.Key_Menu:
+        if event.key() == Qt.Key.Key_Menu:
             self.menu_requested.emit(self.mapToGlobal(self.rect().center()))
         else:
             super().keyPressEvent(event)
@@ -1258,16 +1276,14 @@ class Tile(_Ring, QtWidgets.QWidget):
         small = scaled(self.font(), 0.92)
         fm, fs = QtGui.QFontMetricsF(title), QtGui.QFontMetricsF(small)
         top = badge.center().y() - (fm.height() + fs.height()) / 2
-        room = right - left
-        if v.badge:  # right after the title, which gives up room for it if it must
-            tag_font = scaled(self.font(), 0.78, _SEMIBOLD)
-            room -= tag_width(tag_font, v.badge) + 8
-            shown = fm.elidedText(v.title, Qt.TextElideMode.ElideRight, room)
+        tag_font = scaled(self.font(), 0.78, _SEMIBOLD)
+        room = right - left - (tag_width(tag_font, v.badge) + 8 if v.badge else 0)  # (the title gives up room for it)
+        shown = fm.elidedText(v.title, Qt.TextElideMode.ElideRight, room)
+        if v.badge:  # right after the title
             paint_tag(p, left + fm.horizontalAdvance(shown) + 8, top + (fm.height() - 18) / 2, v.badge, tag_font)
         p.setFont(title)
         p.setPen(QtGui.QColor(t.ink))
-        p.drawText(QtCore.QRectF(left, top, room, fm.height()), _flags(*_LEFT),
-                   fm.elidedText(v.title, Qt.TextElideMode.ElideRight, room))
+        p.drawText(QtCore.QRectF(left, top, room, fm.height()), _flags(*_LEFT), shown)
         p.setFont(small)
         p.setPen(QtGui.QColor(t.muted))
         p.drawText(QtCore.QRectF(left, top + fm.height(), right - left, fs.height()), _flags(*_LEFT),
@@ -1334,46 +1350,19 @@ class Tile(_Ring, QtWidgets.QWidget):
                        fv.elidedText(value, Qt.TextElideMode.ElideRight, width))
 
 
-class AddTile(_Ring, QtWidgets.QWidget):
+class AddTile(_Card):
     """A tile-sized place to add something (a device to a server): a dashed outline, a plus,
     a label and a line of detail.  A click (or Enter) emits `clicked`."""
-
-    clicked = Signal()
 
     def __init__(self, text: str, detail: str = "", parent=None):
         super().__init__(parent)
         self.text, self.detail = text, detail
-        self._pressed = False
-        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
-        self.setFixedHeight(Tile.HEIGHT)
         self.setAccessibleName(text)
-
-    def sizeHint(self) -> QtCore.QSize:
-        return QtCore.QSize(280, Tile.HEIGHT)
 
     def set_detail(self, detail: str) -> None:
         if detail != self.detail:
             self.detail = detail
             self.update()
-
-    def mousePressEvent(self, event) -> None:
-        self._pressed = event.button() == Qt.MouseButton.LeftButton
-        event.accept()
-
-    def mouseReleaseEvent(self, event) -> None:
-        pos = event.position() if hasattr(event, "position") else QtCore.QPointF(event.pos())
-        if self._pressed and event.button() == Qt.MouseButton.LeftButton and self.rect().contains(pos.toPoint()):
-            self.clicked.emit()
-        self._pressed = False
-
-    def keyPressEvent(self, event) -> None:
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
-            self.clicked.emit()
-        else:
-            super().keyPressEvent(event)
 
     def paintEvent(self, event) -> None:
         t = _current
