@@ -1,9 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 590" width="1000" height="590" role="img" aria-labelledby="title desc">
   <title id="title">How insthub shares instruments</title>
-  <desc id="desc">An AI agent in Claude Code and an experiment script both use a signal generator
-    and an oscilloscope, joined by an SMA cable. A lab PC (10.108.56.30) runs two insthub services,
-    one for each instrument: requests go out to the instrument, and data comes back. The live
-    viewer under the PC shows the scope's trace, sent to it by the scope's service.</desc>
+  <desc id="desc">An AI agent in Claude Code is asked to set signalgen0 to a 1 kHz sine of 5 Vpp and
+    measure it on scope0. Its two calls go to a lab PC (10.108.56.30), which runs an insthub service
+    for each instrument; each request goes out to its instrument and the answer comes back. The
+    signal generator's output reaches the oscilloscope through a BNC cable, and the scope's service
+    sends every new trace to the live viewer under the PC. An experiment script uses the same
+    instruments through the same services.</desc>
   <defs>
     <filter id="shadow" x="-10%" y="-20%" width="120%" height="150%">
       <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#0f172a" flood-opacity="0.10"/>
@@ -31,43 +33,107 @@
     .btn { fill: #ffffff; stroke: #d5dde8; }
     .req { fill: none; stroke: #2a78d6; stroke-width: 2; stroke-linecap: round; marker-end: url(#blue); }
     .data { fill: none; stroke: #10b981; stroke-width: 2; stroke-linecap: round; marker-end: url(#green); }
+    .glow, .before, .cursor, .wait { opacity: 0; }
+    .dash { stroke-dasharray: 8 6; animation: flow 0.6s linear infinite; }
+    .blink { animation: blink 1s linear infinite; }
+    .pulse { animation: pulse 0.8s ease-in-out infinite; }
+    @keyframes p1 { 0% { clip-path: inset(0 100% 0 0); -webkit-clip-path: inset(0 100% 0 0); opacity: 1 } 2.857% { clip-path: inset(0 100% 0 0); -webkit-clip-path: inset(0 100% 0 0); animation-timing-function: steps(33, end) } 11.429% { clip-path: inset(0 0 0 0); -webkit-clip-path: inset(0 0 0 0) } 95.714% { clip-path: inset(0 0 0 0); -webkit-clip-path: inset(0 0 0 0); opacity: 1 } 100% { clip-path: inset(0 0 0 0); -webkit-clip-path: inset(0 0 0 0); opacity: 0 } }
+  @keyframes p2 { 0% { clip-path: inset(0 100% 0 0); -webkit-clip-path: inset(0 100% 0 0); opacity: 1 } 11.429% { clip-path: inset(0 100% 0 0); -webkit-clip-path: inset(0 100% 0 0); animation-timing-function: steps(33, end) } 20.000% { clip-path: inset(0 0 0 0); -webkit-clip-path: inset(0 0 0 0) } 95.714% { clip-path: inset(0 0 0 0); -webkit-clip-path: inset(0 0 0 0); opacity: 1 } 100% { clip-path: inset(0 0 0 0); -webkit-clip-path: inset(0 0 0 0); opacity: 0 } }
+  @keyframes answer { 0% { clip-path: inset(0 100% 0 0); -webkit-clip-path: inset(0 100% 0 0); opacity: 1 } 67.143% { clip-path: inset(0 100% 0 0); -webkit-clip-path: inset(0 100% 0 0); animation-timing-function: steps(28, end) } 74.286% { clip-path: inset(0 0 0 0); -webkit-clip-path: inset(0 0 0 0) } 95.714% { clip-path: inset(0 0 0 0); -webkit-clip-path: inset(0 0 0 0); opacity: 1 } 100% { clip-path: inset(0 0 0 0); -webkit-clip-path: inset(0 0 0 0); opacity: 0 } }
+  @keyframes cursor {
+    0% { transform: translate(38.0px, 68px); opacity: 0 }
+    1.786% { transform: translate(38.0px, 68px); opacity: 1 }
+    2.857% { transform: translate(38.0px, 68px); animation-timing-function: steps(33, end) }
+    11.429% { transform: translate(256.5px, 68px); animation-timing-function: steps(1, end) }
+    11.500% { transform: translate(51.0px, 84px); animation-timing-function: steps(33, end) }
+    20.000% { transform: translate(269.5px, 84px); opacity: 1 }
+    21.071% { opacity: 0; animation-timing-function: steps(1, end) }
+    66.071% { transform: translate(38.0px, 184px); opacity: 0 }
+    66.429% { transform: translate(38.0px, 184px); opacity: 1 }
+    67.143% { transform: translate(38.0px, 184px); animation-timing-function: steps(28, end) }
+    74.286% { transform: translate(223.4px, 184px); opacity: 1 }
+    95.714% { transform: translate(223.4px, 184px); opacity: 1 }
+    96.071% { opacity: 0 }
+    100% { transform: translate(38.0px, 68px); opacity: 0 }
+  }
+  @keyframes c1 { 0% { opacity: 0 } 21.429% { opacity: 0 } 22.857% { opacity: 1 } 95.714% { opacity: 1 } 100% { opacity: 0 } }
+  @keyframes c1wait { 0% { opacity: 0 } 21.429% { opacity: 0 } 22.286% { opacity: 1 } 39.143% { opacity: 1 } 40.000% { opacity: 0 } 100% { opacity: 0 } }
+  @keyframes c1done { 0% { opacity: 0 } 40.000% { opacity: 0 } 41.429% { opacity: 1 } 95.714% { opacity: 1 } 100% { opacity: 0 } }
+  @keyframes r1 { 0% { opacity: 0 } 40.000% { opacity: 0 } 41.429% { opacity: 1 } 95.714% { opacity: 1 } 100% { opacity: 0 } }
+  @keyframes c2 { 0% { opacity: 0 } 45.714% { opacity: 0 } 47.143% { opacity: 1 } 95.714% { opacity: 1 } 100% { opacity: 0 } }
+  @keyframes c2wait { 0% { opacity: 0 } 45.714% { opacity: 0 } 46.571% { opacity: 1 } 63.429% { opacity: 1 } 64.286% { opacity: 0 } 100% { opacity: 0 } }
+  @keyframes c2done { 0% { opacity: 0 } 64.286% { opacity: 0 } 65.714% { opacity: 1 } 95.714% { opacity: 1 } 100% { opacity: 0 } }
+  @keyframes r2 { 0% { opacity: 0 } 64.286% { opacity: 0 } 65.714% { opacity: 1 } 95.714% { opacity: 1 } 100% { opacity: 0 } }
+  @keyframes toPC { 0% { opacity: 0 } 22.143% { opacity: 0 } 23.000% { opacity: 1 } 25.571% { opacity: 1 } 26.429% { opacity: 0 } 46.429% { opacity: 0 } 47.286% { opacity: 1 } 49.857% { opacity: 1 } 50.714% { opacity: 0 } 100% { opacity: 0 } }
+  @keyframes fromPC { 0% { opacity: 0 } 35.714% { opacity: 0 } 36.571% { opacity: 1 } 39.143% { opacity: 1 } 40.000% { opacity: 0 } 60.000% { opacity: 0 } 60.857% { opacity: 1 } 63.429% { opacity: 1 } 64.286% { opacity: 0 } 100% { opacity: 0 } }
+  @keyframes svcA { 0% { opacity: 0 } 25.357% { opacity: 0 } 26.214% { opacity: 1 } 29.500% { opacity: 1 } 30.357% { opacity: 0 } 100% { opacity: 0 } }
+  @keyframes toSG { 0% { opacity: 0 } 28.571% { opacity: 0 } 29.429% { opacity: 1 } 32.000% { opacity: 1 } 32.857% { opacity: 0 } 100% { opacity: 0 } }
+  @keyframes fromSG { 0% { opacity: 0 } 32.857% { opacity: 0 } 33.714% { opacity: 1 } 36.286% { opacity: 1 } 37.143% { opacity: 0 } 100% { opacity: 0 } }
+  @keyframes sgFlash { 0% { opacity: 0 } 32.500% { opacity: 0 } 33.357% { opacity: 1 } 35.571% { opacity: 1 } 36.429% { opacity: 0 } 100% { opacity: 0 } }
+  @keyframes sgIdle { 0% { opacity: 1 } 32.857% { opacity: 1 } 33.929% { opacity: 0 } 95.714% { opacity: 0 } 100% { opacity: 1 } }
+  @keyframes sgSet { 0% { opacity: 0 } 32.857% { opacity: 0 } 34.286% { opacity: 1 } 95.714% { opacity: 1 } 100% { opacity: 0 } }
+  @keyframes cable { 0% { opacity: 0 } 34.286% { opacity: 0 } 35.143% { opacity: 1 } 94.857% { opacity: 1 } 95.714% { opacity: 0 } 100% { opacity: 0 } }
+  @keyframes scopeFlat { 0% { opacity: 1 } 37.857% { opacity: 1 } 38.929% { opacity: 0 } 95.714% { opacity: 0 } 100% { opacity: 1 } }
+  @keyframes scopeSine { 0% { opacity: 0 } 37.857% { opacity: 0 } 39.286% { opacity: 1 } 95.714% { opacity: 1 } 100% { opacity: 0 } }
+  @keyframes svcB { 0% { opacity: 0 } 49.643% { opacity: 0 } 50.500% { opacity: 1 } 53.786% { opacity: 1 } 54.643% { opacity: 0 } 100% { opacity: 0 } }
+  @keyframes toScope { 0% { opacity: 0 } 52.857% { opacity: 0 } 53.714% { opacity: 1 } 56.286% { opacity: 1 } 57.143% { opacity: 0 } 100% { opacity: 0 } }
+  @keyframes fromScope { 0% { opacity: 0 } 57.143% { opacity: 0 } 58.000% { opacity: 1 } 60.571% { opacity: 1 } 61.429% { opacity: 0 } 100% { opacity: 0 } }
+  @keyframes vpp { 0% { opacity: 0 } 57.143% { opacity: 0 } 58.571% { opacity: 1 } 95.714% { opacity: 1 } 100% { opacity: 0 } }
+  @keyframes toViewer { 0% { opacity: 0 } 39.286% { opacity: 0 } 40.143% { opacity: 1 } 94.857% { opacity: 1 } 95.714% { opacity: 0 } 100% { opacity: 0 } }
+  @keyframes viewFlat { 0% { opacity: 1 } 40.714% { opacity: 1 } 41.786% { opacity: 0 } 95.714% { opacity: 0 } 100% { opacity: 1 } }
+  @keyframes viewSine { 0% { opacity: 0 } 40.714% { opacity: 0 } 42.143% { opacity: 1 } 95.714% { opacity: 1 } 100% { opacity: 0 } }
+  @keyframes flow { to { stroke-dashoffset: -14; } }
+  @keyframes blink { 0%, 49% { opacity: 1 } 50%, 100% { opacity: 0 } }
+  @keyframes pulse { 0%, 100% { opacity: 1 } 50% { opacity: 0.25 } }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
   </style>
 
   <rect width="1000" height="590" rx="20" fill="#f8fafc"/>
 
-  <!-- an AI agent, in Claude Code -->
-  <rect x="24" y="28" width="266" height="136" rx="12" fill="#0f172a" filter="url(#shadow)"/>
+  <!-- an AI agent, in Claude Code: it types the request, makes two calls, and answers -->
+  <rect x="24" y="28" width="266" height="178" rx="12" fill="#0f172a" filter="url(#shadow)"/>
   <path d="M36,28 H278 A12,12 0 0 1 290,40 V56 H24 V40 A12,12 0 0 1 36,28 Z" fill="#1e293b"/>
   <circle cx="42" cy="42" r="4.5" fill="#f87171"/>
   <circle cx="56" cy="42" r="4.5" fill="#fbbf24"/>
   <circle cx="70" cy="42" r="4.5" fill="#34d399"/>
   <text x="157.0" y="46" font-size="12" font-weight="600" text-anchor="middle" style="fill:#cbd5e1">Claude Code</text>
-  <text class="mono" x="38" y="78"><tspan style="fill:#f59e0b">&gt;</tspan><tspan style="fill:#f8fafc"> Set signalgen0 to a 1 kHz sine,</tspan></text>
-  <text class="mono" x="51" y="95" style="fill:#f8fafc">5 Vpp, then measure it on scope0.</text>
-  <text class="mono" x="38" y="117"><tspan style="fill:#34d399">●</tspan><tspan style="fill:#94a3b8"> call</tspan><tspan style="fill:#e2e8f0"> signalgen0.set_sine(1e3, 5)</tspan></text>
-  <text class="mono" x="38" y="134"><tspan style="fill:#34d399">●</tspan><tspan style="fill:#94a3b8"> call</tspan><tspan style="fill:#e2e8f0"> scope0.measure("VPP")</tspan></text>
-  <text class="mono" x="38" y="155" style="fill:#f8fafc">Done: scope0 reads 5.02 Vpp.</text>
+  <text class="mono" x="38" y="78" style="animation: p1 14s linear infinite"><tspan style="fill:#f59e0b">&gt;</tspan><tspan style="fill:#f8fafc"> Set signalgen0 to a 1 kHz sine,</tspan></text>
+  <text class="mono" x="51" y="94" style="fill:#f8fafc;animation: p2 14s linear infinite">5 Vpp, then measure it on scope0.</text>
+  <g style="animation: c1 14s linear infinite">
+    <text class="mono" x="51" y="118"><tspan style="fill:#94a3b8">call</tspan><tspan style="fill:#e2e8f0"> signalgen0.set_sine(1e3, 5)</tspan></text>
+  </g>
+  <g class="wait" style="animation: c1wait 14s linear infinite"><circle class="pulse" cx="42" cy="114.5" r="3.5" fill="#f59e0b"/></g>
+  <circle cx="42" cy="114.5" r="3.5" fill="#34d399" style="animation: c1done 14s linear infinite"/>
+  <text class="mono" x="51" y="134" style="fill:#94a3b8;animation: r1 14s linear infinite">└ ok</text>
+  <g style="animation: c2 14s linear infinite">
+    <text class="mono" x="51" y="156"><tspan style="fill:#94a3b8">call</tspan><tspan style="fill:#e2e8f0"> scope0.measure("VPP")</tspan></text>
+  </g>
+  <g class="wait" style="animation: c2wait 14s linear infinite"><circle class="pulse" cx="42" cy="152.5" r="3.5" fill="#f59e0b"/></g>
+  <circle cx="42" cy="152.5" r="3.5" fill="#34d399" style="animation: c2done 14s linear infinite"/>
+  <text class="mono" x="51" y="172" style="fill:#94a3b8;animation: r2 14s linear infinite">└ 5.02</text>
+  <text class="mono" x="38" y="194" style="fill:#f8fafc;animation: answer 14s linear infinite">Done: scope0 reads 5.02 Vpp.</text>
+  <g class="cursor" style="animation: cursor 14s linear infinite"><rect class="blink" x="0" y="0" width="6.5" height="12" fill="#e2e8f0"/></g>
 
-  <!-- an experiment script -->
-  <rect x="24" y="178" width="266" height="136" rx="12" fill="#ffffff" filter="url(#shadow)"/>
-  <path d="M36,178 H278 A12,12 0 0 1 290,190 V206 H24 V190 A12,12 0 0 1 36,178 Z" fill="#f1f5f9"/>
-  <circle cx="42" cy="192" r="4.5" fill="#f87171"/>
-  <circle cx="56" cy="192" r="4.5" fill="#fbbf24"/>
-  <circle cx="70" cy="192" r="4.5" fill="#34d399"/>
-  <text x="157.0" y="196" font-size="12" font-weight="600" text-anchor="middle" style="fill:#475569">experiment.py</text>
-  <text class="mono" x="38" y="228" style="fill:#94a3b8">1</text>
-  <text class="mono" x="54" y="228"><tspan style="fill:#7c3aed">import</tspan> insthub</text>
-  <text class="mono" x="38" y="246" style="fill:#94a3b8">2</text>
-  <text class="mono" x="54" y="246">sg = insthub.<tspan style="fill:#2563eb">device</tspan>(<tspan style="fill:#059669">"signalgen0"</tspan>)</text>
-  <text class="mono" x="38" y="264" style="fill:#94a3b8">3</text>
-  <text class="mono" x="54" y="264">scope = insthub.<tspan style="fill:#2563eb">device</tspan>(<tspan style="fill:#059669">"scope0"</tspan>)</text>
-  <text class="mono" x="38" y="282" style="fill:#94a3b8">4</text>
-  <text class="mono" x="54" y="282">sg.<tspan style="fill:#2563eb">set_sine</tspan>(freq=<tspan style="fill:#d97706">1e3</tspan>, vpp=<tspan style="fill:#d97706">5</tspan>)</text>
-  <text class="mono" x="38" y="300" style="fill:#94a3b8">5</text>
-  <text class="mono" x="54" y="300">vpp = scope.<tspan style="fill:#2563eb">measure</tspan>(<tspan style="fill:#059669">"VPP"</tspan>)</text>
+  <!-- an experiment script, using the same instruments -->
+  <rect x="24" y="220" width="266" height="124" rx="12" fill="#ffffff" filter="url(#shadow)"/>
+  <path d="M36,220 H278 A12,12 0 0 1 290,232 V248 H24 V232 A12,12 0 0 1 36,220 Z" fill="#f1f5f9"/>
+  <circle cx="42" cy="234" r="4.5" fill="#f87171"/>
+  <circle cx="56" cy="234" r="4.5" fill="#fbbf24"/>
+  <circle cx="70" cy="234" r="4.5" fill="#34d399"/>
+  <text x="157.0" y="238" font-size="12" font-weight="600" text-anchor="middle" style="fill:#475569">experiment.py</text>
+  <text class="mono" x="38" y="270" style="fill:#94a3b8">1</text>
+  <text class="mono" x="54" y="270"><tspan style="fill:#7c3aed">import</tspan> insthub</text>
+  <text class="mono" x="38" y="286" style="fill:#94a3b8">2</text>
+  <text class="mono" x="54" y="286">sg = insthub.<tspan style="fill:#2563eb">device</tspan>(<tspan style="fill:#059669">"signalgen0"</tspan>)</text>
+  <text class="mono" x="38" y="302" style="fill:#94a3b8">3</text>
+  <text class="mono" x="54" y="302">scope = insthub.<tspan style="fill:#2563eb">device</tspan>(<tspan style="fill:#059669">"scope0"</tspan>)</text>
+  <text class="mono" x="38" y="318" style="fill:#94a3b8">4</text>
+  <text class="mono" x="54" y="318">sg.<tspan style="fill:#2563eb">set_sine</tspan>(freq=<tspan style="fill:#d97706">1e3</tspan>, vpp=<tspan style="fill:#d97706">5</tspan>)</text>
+  <text class="mono" x="38" y="334" style="fill:#94a3b8">5</text>
+  <text class="mono" x="54" y="334">vpp = scope.<tspan style="fill:#2563eb">measure</tspan>(<tspan style="fill:#059669">"VPP"</tspan>)</text>
 
   <!-- the lab PC and its two services -->
-  <rect x="340" y="28" width="300" height="256" rx="18" fill="#eef2f7" stroke="#d5dde8"/>
+  <rect x="340" y="28" width="300" height="272" rx="18" fill="#eef2f7" stroke="#d5dde8"/>
   <rect x="358" y="40" width="22" height="15" rx="3" fill="none" stroke="#334155" stroke-width="1.8"/>
   <path d="M365,59 H373 M369,55 V59" stroke="#334155" stroke-width="1.8" stroke-linecap="round"/>
   <text class="name" x="390" y="54" style="font-size:15px;font-weight:700">Lab PC</text>
@@ -102,13 +168,22 @@
   <text class="name" x="420" y="233">scope0</text>
   <text class="sub" x="420" y="251">insthub service</text>
   <circle cx="602" cy="236" r="4.5" fill="#10b981"/>
+  <rect class="glow" x="352" y="64" width="276" height="72" rx="17" fill="#2a78d6" fill-opacity="0.06" stroke="#2a78d6" stroke-width="2.5" style="animation: svcA 14s linear infinite"/>
+  <rect class="glow" x="352" y="200" width="276" height="72" rx="17" fill="#2a78d6" fill-opacity="0.06" stroke="#2a78d6" stroke-width="2.5" style="animation: svcB 14s linear infinite"/>
 
-  <!-- the signal generator -->
+  <!-- the signal generator: off until signalgen0.set_sine reaches it -->
   <rect class="card" x="730" y="58" width="200" height="84" rx="10"/>
   <rect x="742" y="68" width="114" height="48" rx="5" fill="#0b1220"/>
-  <path d="M750,81 C752,76 754,76 756,81 S760,86 762,81" fill="none" stroke="#7dd3fc" stroke-width="1.4" stroke-linecap="round"/>
-  <text x="768" y="86" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14" font-weight="600" style="fill:#7dd3fc">1.000 kHz</text>
-  <text x="750" y="105" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="10" style="fill:#94a3b8">5.00 Vpp · sine</text>
+  <g class="before" style="animation: sgIdle 14s linear infinite">
+    <text x="750" y="88" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" font-weight="600" style="fill:#475569">OUTPUT OFF</text>
+    <text x="750" y="105" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="10" style="fill:#475569">-- Hz · -- Vpp</text>
+  </g>
+  <g style="animation: sgSet 14s linear infinite">
+    <path d="M750,81 C752,76 754,76 756,81 S760,86 762,81" fill="none" stroke="#7dd3fc" stroke-width="1.4" stroke-linecap="round"/>
+    <text x="768" y="86" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14" font-weight="600" style="fill:#7dd3fc">1.000 kHz</text>
+    <text x="750" y="105" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="10" style="fill:#94a3b8">5.00 Vpp · sine</text>
+  </g>
+  <rect class="glow" x="740" y="66" width="118" height="52" rx="6" fill="none" stroke="#7dd3fc" stroke-width="2" style="animation: sgFlash 14s linear infinite"/>
   <rect x="742" y="122" width="16" height="12" rx="3" fill="#dbeafe" stroke="#93c5fd"/>
   <path d="M745,128 C746.5,124.5 748,124.5 750,128 S753.5,131.5 755,128" fill="none" stroke="#1d4ed8" stroke-width="1.2"/>
   <rect x="762" y="122" width="16" height="12" rx="3" fill="#f1f5f9" stroke="#cbd5e1"/>
@@ -127,13 +202,15 @@
   <text class="label" x="814" y="166">Signal generator</text>
   <text class="ip" x="814" y="182">10.108.56.18</text>
 
-  <!-- the oscilloscope -->
+  <!-- the oscilloscope: a flat line until the signal arrives -->
   <rect class="card" x="730" y="196" width="200" height="84" rx="10"/>
   <rect x="740" y="204" width="122" height="68" rx="4" fill="#0b1220"/>
   <path d="M770.5,204 V272 M801,204 V272 M831.5,204 V272 M740,221 H862 M740,255 H862" stroke="#1e293b"/>
   <path d="M740,238 H862" stroke="#334155"/>
-  <path d="M742.0,240.0 L743.5,237.2 L745.0,234.4 L746.4,231.8 L747.9,229.4 L749.4,227.3 L750.9,225.4 L752.3,224.0 L753.8,222.9 L755.3,222.2 L756.8,222.0 L758.2,222.2 L759.7,222.9 L761.2,224.0 L762.6,225.4 L764.1,227.3 L765.6,229.4 L767.1,231.8 L768.5,234.4 L770.0,237.2 L771.5,240.0 L773.0,242.8 L774.5,245.6 L775.9,248.2 L777.4,250.6 L778.9,252.7 L780.4,254.6 L781.8,256.0 L783.3,257.1 L784.8,257.8 L786.2,258.0 L787.7,257.8 L789.2,257.1 L790.7,256.0 L792.1,254.6 L793.6,252.7 L795.1,250.6 L796.6,248.2 L798.0,245.6 L799.5,242.8 L801.0,240.0 L802.5,237.2 L804.0,234.4 L805.4,231.8 L806.9,229.4 L808.4,227.3 L809.9,225.4 L811.3,224.0 L812.8,222.9 L814.3,222.2 L815.8,222.0 L817.2,222.2 L818.7,222.9 L820.2,224.0 L821.6,225.4 L823.1,227.3 L824.6,229.4 L826.1,231.8 L827.5,234.4 L829.0,237.2 L830.5,240.0 L832.0,242.8 L833.5,245.6 L834.9,248.2 L836.4,250.6 L837.9,252.7 L839.4,254.6 L840.8,256.0 L842.3,257.1 L843.8,257.8 L845.2,258.0 L846.7,257.8 L848.2,257.1 L849.7,256.0 L851.1,254.6 L852.6,252.7 L854.1,250.6 L855.6,248.2 L857.0,245.6 L858.5,242.8 L860.0,240.0" fill="none" stroke="#facc15" stroke-width="2" stroke-linejoin="round"/>
+  <path class="before" d="M742,240 H860" fill="none" stroke="#facc15" stroke-width="2" style="animation: scopeFlat 14s linear infinite"/>
+  <path d="M742.0,240.0 L743.5,237.2 L745.0,234.4 L746.4,231.8 L747.9,229.4 L749.4,227.3 L750.9,225.4 L752.3,224.0 L753.8,222.9 L755.3,222.2 L756.8,222.0 L758.2,222.2 L759.7,222.9 L761.2,224.0 L762.6,225.4 L764.1,227.3 L765.6,229.4 L767.1,231.8 L768.5,234.4 L770.0,237.2 L771.5,240.0 L773.0,242.8 L774.5,245.6 L775.9,248.2 L777.4,250.6 L778.9,252.7 L780.4,254.6 L781.8,256.0 L783.3,257.1 L784.8,257.8 L786.2,258.0 L787.7,257.8 L789.2,257.1 L790.7,256.0 L792.1,254.6 L793.6,252.7 L795.1,250.6 L796.6,248.2 L798.0,245.6 L799.5,242.8 L801.0,240.0 L802.5,237.2 L804.0,234.4 L805.4,231.8 L806.9,229.4 L808.4,227.3 L809.9,225.4 L811.3,224.0 L812.8,222.9 L814.3,222.2 L815.8,222.0 L817.2,222.2 L818.7,222.9 L820.2,224.0 L821.6,225.4 L823.1,227.3 L824.6,229.4 L826.1,231.8 L827.5,234.4 L829.0,237.2 L830.5,240.0 L832.0,242.8 L833.5,245.6 L834.9,248.2 L836.4,250.6 L837.9,252.7 L839.4,254.6 L840.8,256.0 L842.3,257.1 L843.8,257.8 L845.2,258.0 L846.7,257.8 L848.2,257.1 L849.7,256.0 L851.1,254.6 L852.6,252.7 L854.1,250.6 L855.6,248.2 L857.0,245.6 L858.5,242.8 L860.0,240.0" fill="none" stroke="#facc15" stroke-width="2" stroke-linejoin="round" style="animation: scopeSine 14s linear infinite"/>
   <text x="745" y="214" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="8" style="fill:#facc15">CH1 2 V/div</text>
+  <text x="857" y="214" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="8" text-anchor="end" style="fill:#facc15;animation: vpp 14s linear infinite">Vpp 5.02 V</text>
   <text x="857" y="268" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="8" text-anchor="end" style="fill:#94a3b8">500 µs</text>
   <circle cx="882" cy="230" r="9" fill="#f1f5f9" stroke="#94a3b8"/>
   <circle cx="910" cy="230" r="9" fill="#f1f5f9" stroke="#94a3b8"/>
@@ -151,6 +228,10 @@
   <!-- the BNC cable from the generator's output to the scope's input -->
   <path d="M910,153 V185" stroke="#1f2937" stroke-width="6" stroke-linecap="round"/>
   <path d="M910,155 V183" stroke="#4b5563" stroke-width="1.5" stroke-linecap="round"/>
+  <g class="glow" style="animation: cable 14s linear infinite">
+    <path d="M910,155 V183" fill="none" stroke="#22c55e" stroke-width="10" stroke-linecap="round" opacity="0.18"/>
+    <path class="dash" d="M910,155 V183" fill="none" stroke="#22c55e" stroke-width="3.5" stroke-linecap="round"/>
+  </g>
   <text x="924" y="173" font-size="11" style="fill:#64748b">BNC cable</text>
 
   <!-- each service and its instrument: requests out, data back -->
@@ -158,15 +239,43 @@
   <path class="data" d="M726,106 H630"/>
   <path class="req" d="M628,230 H724"/>
   <path class="data" d="M726,242 H630"/>
+  <g class="glow" style="animation: toSG 14s linear infinite">
+    <path d="M628,94 H724" fill="none" stroke="#2a78d6" stroke-width="10" stroke-linecap="round" opacity="0.18"/>
+    <path class="dash" d="M628,94 H724" fill="none" stroke="#2a78d6" stroke-width="3.5" stroke-linecap="round"/>
+  </g>
+  <g class="glow" style="animation: fromSG 14s linear infinite">
+    <path d="M726,106 H630" fill="none" stroke="#10b981" stroke-width="10" stroke-linecap="round" opacity="0.18"/>
+    <path class="dash" d="M726,106 H630" fill="none" stroke="#10b981" stroke-width="3.5" stroke-linecap="round"/>
+  </g>
+  <g class="glow" style="animation: toScope 14s linear infinite">
+    <path d="M628,230 H724" fill="none" stroke="#2a78d6" stroke-width="10" stroke-linecap="round" opacity="0.18"/>
+    <path class="dash" d="M628,230 H724" fill="none" stroke="#2a78d6" stroke-width="3.5" stroke-linecap="round"/>
+  </g>
+  <g class="glow" style="animation: fromScope 14s linear infinite">
+    <path d="M726,242 H630" fill="none" stroke="#10b981" stroke-width="10" stroke-linecap="round" opacity="0.18"/>
+    <path class="dash" d="M726,242 H630" fill="none" stroke="#10b981" stroke-width="3.5" stroke-linecap="round"/>
+  </g>
 
   <!-- the agent and the script, each with the PC: requests in, answers back -->
-  <path class="req" d="M294,90 H336"/>
-  <path class="data" d="M338,102 H296"/>
-  <path class="req" d="M294,240 H336"/>
-  <path class="data" d="M338,252 H296"/>
+  <path class="req" d="M294,111 H336"/>
+  <path class="data" d="M338,123 H296"/>
+  <path class="req" d="M294,276 H336"/>
+  <path class="data" d="M338,288 H296"/>
+  <g class="glow" style="animation: toPC 14s linear infinite">
+    <path d="M294,111 H336" fill="none" stroke="#2a78d6" stroke-width="10" stroke-linecap="round" opacity="0.18"/>
+    <path class="dash" d="M294,111 H336" fill="none" stroke="#2a78d6" stroke-width="3.5" stroke-linecap="round"/>
+  </g>
+  <g class="glow" style="animation: fromPC 14s linear infinite">
+    <path d="M338,123 H296" fill="none" stroke="#10b981" stroke-width="10" stroke-linecap="round" opacity="0.18"/>
+    <path class="dash" d="M338,123 H296" fill="none" stroke="#10b981" stroke-width="3.5" stroke-linecap="round"/>
+  </g>
 
   <!-- the live viewer, under the PC: the scope's service sends it every new trace -->
   <path class="data" d="M490,268 V332"/>
+  <g class="glow" style="animation: toViewer 14s linear infinite">
+    <path d="M490,270 V330" fill="none" stroke="#10b981" stroke-width="10" stroke-linecap="round" opacity="0.18"/>
+    <path class="dash" d="M490,270 V330" fill="none" stroke="#10b981" stroke-width="3.5" stroke-linecap="round"/>
+  </g>
   <rect x="230" y="336" width="520" height="228" rx="12" fill="#ffffff" filter="url(#shadow)"/>
   <path d="M242,336 H738 A12,12 0 0 1 750,348 V364 H230 V348 A12,12 0 0 1 242,336 Z" fill="#f1f5f9"/>
   <circle cx="248" cy="350" r="4.5" fill="#f87171"/>
@@ -178,7 +287,7 @@
   <rect x="262" y="380" width="3" height="10" rx="1" fill="#334155"/>
   <text x="272" y="389" font-size="12" style="fill:#334155">Pause</text>
   <rect x="324" y="372" width="64" height="26" rx="13" fill="#ecfdf5"/>
-  <circle cx="338" cy="385" r="4" fill="#10b981"/>
+  <circle class="pulse" cx="338" cy="385" r="4" fill="#10b981"/>
   <text x="348" y="389" font-size="12" font-weight="600" style="fill:#047857">Live</text>
   <rect x="404" y="372" width="54" height="26" rx="7" fill="#eff6ff" stroke="#2a78d6"/>
   <rect x="412" y="381" width="8" height="8" rx="2" fill="#2a78d6"/>
@@ -193,7 +302,8 @@
   <text x="699" y="389" font-size="12" text-anchor="middle" style="fill:#334155">Autoscale</text>
   <rect x="284" y="408" width="452" height="108" fill="#fbfcfe" stroke="#e2e8f0"/>
   <path d="M284,435 H736 M284,462 H736 M284,489 H736 M359,408 V516 M435,408 V516 M510,408 V516 M585,408 V516 M661,408 V516" stroke="#eef2f7"/>
-  <path d="M284.0,462.0 L287.0,457.0 L290.0,452.1 L293.0,447.3 L296.1,442.7 L299.1,438.5 L302.1,434.6 L305.1,431.2 L308.1,428.2 L311.1,425.8 L314.1,424.0 L317.1,422.7 L320.2,422.1 L323.2,422.1 L326.2,422.7 L329.2,424.0 L332.2,425.8 L335.2,428.2 L338.2,431.2 L341.3,434.6 L344.3,438.5 L347.3,442.7 L350.3,447.3 L353.3,452.1 L356.3,457.0 L359.3,462.0 L362.3,467.0 L365.4,471.9 L368.4,476.7 L371.4,481.3 L374.4,485.5 L377.4,489.4 L380.4,492.8 L383.4,495.8 L386.5,498.2 L389.5,500.0 L392.5,501.3 L395.5,501.9 L398.5,501.9 L401.5,501.3 L404.5,500.0 L407.5,498.2 L410.6,495.8 L413.6,492.8 L416.6,489.4 L419.6,485.5 L422.6,481.3 L425.6,476.7 L428.6,471.9 L431.7,467.0 L434.7,462.0 L437.7,457.0 L440.7,452.1 L443.7,447.3 L446.7,442.7 L449.7,438.5 L452.7,434.6 L455.8,431.2 L458.8,428.2 L461.8,425.8 L464.8,424.0 L467.8,422.7 L470.8,422.1 L473.8,422.1 L476.9,422.7 L479.9,424.0 L482.9,425.8 L485.9,428.2 L488.9,431.2 L491.9,434.6 L494.9,438.5 L497.9,442.7 L501.0,447.3 L504.0,452.1 L507.0,457.0 L510.0,462.0 L513.0,467.0 L516.0,471.9 L519.0,476.7 L522.1,481.3 L525.1,485.5 L528.1,489.4 L531.1,492.8 L534.1,495.8 L537.1,498.2 L540.1,500.0 L543.1,501.3 L546.2,501.9 L549.2,501.9 L552.2,501.3 L555.2,500.0 L558.2,498.2 L561.2,495.8 L564.2,492.8 L567.3,489.4 L570.3,485.5 L573.3,481.3 L576.3,476.7 L579.3,471.9 L582.3,467.0 L585.3,462.0 L588.3,457.0 L591.4,452.1 L594.4,447.3 L597.4,442.7 L600.4,438.5 L603.4,434.6 L606.4,431.2 L609.4,428.2 L612.5,425.8 L615.5,424.0 L618.5,422.7 L621.5,422.1 L624.5,422.1 L627.5,422.7 L630.5,424.0 L633.5,425.8 L636.6,428.2 L639.6,431.2 L642.6,434.6 L645.6,438.5 L648.6,442.7 L651.6,447.3 L654.6,452.1 L657.7,457.0 L660.7,462.0 L663.7,467.0 L666.7,471.9 L669.7,476.7 L672.7,481.3 L675.7,485.5 L678.7,489.4 L681.8,492.8 L684.8,495.8 L687.8,498.2 L690.8,500.0 L693.8,501.3 L696.8,501.9 L699.8,501.9 L702.9,501.3 L705.9,500.0 L708.9,498.2 L711.9,495.8 L714.9,492.8 L717.9,489.4 L720.9,485.5 L723.9,481.3 L727.0,476.7 L730.0,471.9 L733.0,467.0 L736.0,462.0" fill="none" stroke="#2a78d6" stroke-width="2" stroke-linejoin="round"/>
+  <path class="before" d="M284,462 H736" fill="none" stroke="#2a78d6" stroke-width="2" style="animation: viewFlat 14s linear infinite"/>
+  <path d="M284.0,462.0 L287.0,457.0 L290.0,452.1 L293.0,447.3 L296.1,442.7 L299.1,438.5 L302.1,434.6 L305.1,431.2 L308.1,428.2 L311.1,425.8 L314.1,424.0 L317.1,422.7 L320.2,422.1 L323.2,422.1 L326.2,422.7 L329.2,424.0 L332.2,425.8 L335.2,428.2 L338.2,431.2 L341.3,434.6 L344.3,438.5 L347.3,442.7 L350.3,447.3 L353.3,452.1 L356.3,457.0 L359.3,462.0 L362.3,467.0 L365.4,471.9 L368.4,476.7 L371.4,481.3 L374.4,485.5 L377.4,489.4 L380.4,492.8 L383.4,495.8 L386.5,498.2 L389.5,500.0 L392.5,501.3 L395.5,501.9 L398.5,501.9 L401.5,501.3 L404.5,500.0 L407.5,498.2 L410.6,495.8 L413.6,492.8 L416.6,489.4 L419.6,485.5 L422.6,481.3 L425.6,476.7 L428.6,471.9 L431.7,467.0 L434.7,462.0 L437.7,457.0 L440.7,452.1 L443.7,447.3 L446.7,442.7 L449.7,438.5 L452.7,434.6 L455.8,431.2 L458.8,428.2 L461.8,425.8 L464.8,424.0 L467.8,422.7 L470.8,422.1 L473.8,422.1 L476.9,422.7 L479.9,424.0 L482.9,425.8 L485.9,428.2 L488.9,431.2 L491.9,434.6 L494.9,438.5 L497.9,442.7 L501.0,447.3 L504.0,452.1 L507.0,457.0 L510.0,462.0 L513.0,467.0 L516.0,471.9 L519.0,476.7 L522.1,481.3 L525.1,485.5 L528.1,489.4 L531.1,492.8 L534.1,495.8 L537.1,498.2 L540.1,500.0 L543.1,501.3 L546.2,501.9 L549.2,501.9 L552.2,501.3 L555.2,500.0 L558.2,498.2 L561.2,495.8 L564.2,492.8 L567.3,489.4 L570.3,485.5 L573.3,481.3 L576.3,476.7 L579.3,471.9 L582.3,467.0 L585.3,462.0 L588.3,457.0 L591.4,452.1 L594.4,447.3 L597.4,442.7 L600.4,438.5 L603.4,434.6 L606.4,431.2 L609.4,428.2 L612.5,425.8 L615.5,424.0 L618.5,422.7 L621.5,422.1 L624.5,422.1 L627.5,422.7 L630.5,424.0 L633.5,425.8 L636.6,428.2 L639.6,431.2 L642.6,434.6 L645.6,438.5 L648.6,442.7 L651.6,447.3 L654.6,452.1 L657.7,457.0 L660.7,462.0 L663.7,467.0 L666.7,471.9 L669.7,476.7 L672.7,481.3 L675.7,485.5 L678.7,489.4 L681.8,492.8 L684.8,495.8 L687.8,498.2 L690.8,500.0 L693.8,501.3 L696.8,501.9 L699.8,501.9 L702.9,501.3 L705.9,500.0 L708.9,498.2 L711.9,495.8 L714.9,492.8 L717.9,489.4 L720.9,485.5 L723.9,481.3 L727.0,476.7 L730.0,471.9 L733.0,467.0 L736.0,462.0" fill="none" stroke="#2a78d6" stroke-width="2" stroke-linejoin="round" style="animation: viewSine 14s linear infinite"/>
   <text class="small" x="278" y="426" text-anchor="end">2.5 V</text>
   <text class="small" x="278" y="466" text-anchor="end">0</text>
   <text class="small" x="278" y="506" text-anchor="end">−2.5 V</text>
@@ -202,6 +312,7 @@
   <text class="small" x="585" y="530" text-anchor="middle">2</text>
   <text class="small" x="736" y="530" text-anchor="end">3 ms</text>
   <path d="M230,538 H750" stroke="#eef2f7"/>
-  <text class="small" x="244" y="555">ch1 · 1.000 kHz · 5.02 Vpp</text>
+  <text class="small before" x="244" y="555" style="animation: viewFlat 14s linear infinite">ch1 · waiting for a signal</text>
+  <text class="small" x="244" y="555" style="animation: viewSine 14s linear infinite">ch1 · 1.000 kHz · 5.02 Vpp</text>
   <text class="small" x="736" y="555" text-anchor="end">20 frames/s</text>
 </svg>

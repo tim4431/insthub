@@ -45,7 +45,7 @@ reaches the instrument (over USB, GPIB or the network), opens it once and
 keeps it open. Every other program asks the server.
 
 <img src="docs/images/how-it-works.svg" width="100%"
-     alt="An AI agent in Claude Code and an experiment script use a signal generator and an oscilloscope, joined by an SMA cable, at the same time. A lab PC runs two insthub services, one per instrument: requests go out to each instrument and data comes back. A live viewer under the PC shows the scope's trace.">
+     alt="Animated: an AI agent in Claude Code is asked to set signalgen0 to a 1 kHz sine of 5 Vpp and measure it on scope0. Each call goes to a lab PC running an insthub service per instrument, out to the instrument and back; the generator's output reaches the scope through a BNC cable, and the scope's service streams its trace to a live viewer. An experiment script uses the same instruments.">
 
 Each server takes the programs' requests in turn, so its instrument gets one
 at a time, and it reads each new trace once and shares it with every program
