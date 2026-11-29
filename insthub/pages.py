@@ -251,14 +251,12 @@ def _fit(table: QtWidgets.QTableWidget) -> None:
 class _Facts(QtWidgets.QFrame):
     """A card of facts, a name on the left of each; a fact without text hides its row."""
 
-    def __init__(self, title: str | None = None):
+    def __init__(self):
         super().__init__()
         self.setProperty("card", True)
         box = QtWidgets.QVBoxLayout(self)
         box.setContentsMargins(18, 14, 18, 14)
         box.setSpacing(10)
-        if title:
-            box.addWidget(ui.label(title, "h2"))
         self.form = QtWidgets.QFormLayout()
         self.form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self.form.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
@@ -280,14 +278,14 @@ class _Facts(QtWidgets.QFrame):
         field.setVisible(visible)
         self.form.labelForField(field).setVisible(visible)
 
-    def control_row(self, name: str, control: QtWidgets.QWidget, hint: str = "") -> QtWidgets.QWidget:
-        """A row with a control (a switch) and a line of explanation beside it."""
+    def control_row(self, name: str, control: QtWidgets.QWidget) -> QtWidgets.QWidget:
+        """A row with a control (a switch) and a line of explanation beside it (`row.hint`)."""
         row = QtWidgets.QWidget()
         layout = QtWidgets.QHBoxLayout(row)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
         layout.addWidget(control)
-        row.hint = ui.label(hint, "small", wrap=True)
+        row.hint = ui.label("", "small", wrap=True)
         layout.addWidget(row.hint, 1)
         self.form.addRow(ui.label(name, "label"), row)
         return row

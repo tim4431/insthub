@@ -83,7 +83,7 @@ def test_tiles_and_the_pages_of_a_device_and_a_server(window):
 
         tile.clicked.emit()                                                  # what a click does
         page = window.device_page
-        assert window.pages.currentWidget() is page and window._selected() == ("device", "local:t", "scope")
+        assert window.pages.currentWidget() is page and window._detail == ("device", "local:t", "scope")
         assert page.header.title.text() == "scope" and page.header.pill.text() == "connected"
         assert "SimScope" in page.header.subtitle.text() and "Connected since" in page.instrument.text()
         assert spin(3, lambda: "Unix socket" in page.via.text())            # (in-process for a moment at start)
@@ -94,7 +94,7 @@ def test_tiles_and_the_pages_of_a_device_and_a_server(window):
         assert page.tabs.tabText(4) == "Commands (6)" and page.tabs.currentIndex() == 1  # it has no properties
         assert not page.connect_now.isEnabled() and page.release.isEnabled()
         window.go_back()
-        assert window.pages.currentWidget() is window.devices_page and window._selected() is None
+        assert window.pages.currentWidget() is window.devices_page and window._detail is None
 
         window.open_server("local:t")
         spage = window.server_page
@@ -104,9 +104,9 @@ def test_tiles_and_the_pages_of_a_device_and_a_server(window):
         assert spage.latency.text().endswith("ms")
         assert set(spage.tiles) == {"scope", "loopback"} and not spage.no_clients.isHidden()
         spage.tiles["loopback"].clicked.emit()                               # a device of it, and back to it
-        assert window._selected() == ("device", "local:t", "loopback") and page.header.back.text() == "t"
+        assert window._detail == ("device", "local:t", "loopback") and page.header.back.text() == "t"
         window.go_back()
-        assert window._selected() == ("server", "local:t")
+        assert window._detail == ("server", "local:t")
         server.stop()
         assert spin(5, lambda: "local:t" not in window.servers)              # gone, and its page with it
         assert window.pages.currentWidget() is window.servers_page
@@ -1054,17 +1054,17 @@ def test_edits_not_saved_are_asked_about_before_they_are_left(window, monkeypatc
         window.go_back()
         window.open_device("local:t", "synth")
         assert [why for why, _ in asked[-2:]] == ["go back", "open synth"]
-        assert window._selected() == ("device", "local:t", "loopback") and tab.is_open() and tab.code.is_dirty()
+        assert window._detail == ("device", "local:t", "loopback") and tab.is_open() and tab.code.is_dirty()
         path.write_text(LAB_RECIPES + "\n")                                  # (the file changed, not nap: its
         assert spin(5, lambda: tab._stamp == recipes.stamp(path)) and tab.disk.isHidden()  # lines are followed)
         path.write_text(LAB_RECIPES.replace('"""Sleeps until', '"""Naps until'))  # (nap changed meanwhile: kept)
         assert spin(5, lambda: not tab.disk.isHidden()) and tab.code.is_dirty()
         answer[0] = "save"                                                   # a save that fails: it stays
         window.open_device("local:t", "synth")
-        assert window._selected() == ("device", "local:t", "loopback") and tab.code.is_dirty()
+        assert window._detail == ("device", "local:t", "loopback") and tab.code.is_dirty()
         answer[0] = "discard"
         window.open_device("local:t", "synth")
-        assert window._selected() == ("device", "local:t", "synth") and not tab.is_open() and window.unsaved() == []
+        assert window._detail == ("device", "local:t", "synth") and not tab.is_open() and window.unsaved() == []
 
 
 def test_the_question_before_edits_are_left_is_save_discard_or_cancel(window):
@@ -1760,7 +1760,7 @@ def test_services_and_remote_devices(monkeypatch, tmp_path):
             assert not page.forget.isVisible()                               # [servers]: nothing it may remove
             window.open_server("remote:tcp://127.0.0.1:1")
             assert "Does not answer" in page.state.text() and "devices.toml" in page.header.subtitle.text()
-            assert page.forget.isVisible() or not page.more.isHidden()
+            assert page.forget.isVisible()
             window.forget_remote(window.servers["remote:tcp://127.0.0.1:1"])  # Remove from devices.toml
             assert spin(5, lambda: "remote:tcp://127.0.0.1:1" not in window.servers)
             assert registry.static_devices() == {}
@@ -1816,8 +1816,8 @@ def test_tray_keeps_watching_and_tells_when_something_breaks(tray_window, monkey
         assert told[1] == ("flaky on t: not connected", "Not connected: OSError: cable pulled")
         assert "flaky on t: not connected" in window.tray.toolTip()
         window.tray.messageClicked.emit()                                # clicking it shows the device
-        assert window.isVisible() and window._selected() == ("device", "local:t", "flaky")
-        assert window.sidebar.nav["devices"]._alert and "1 not connected" in window.summary.text()
+        assert window.isVisible() and window._detail == ("device", "local:t", "flaky")
+        assert window.sidebar.nav["devices"]._alert and "1 not connected" in window.sidebar.summary.text()
         assert pages.device_view(window.servers["local:t"], "flaky").message == "Not connected: OSError: cable pulled"
 
         login = next(a for a in window.tray.menu.actions() if a.text().startswith("Start at login"))
@@ -1886,7 +1886,7 @@ def test_ai_agents_are_shown_and_announced(tray_window):
             (pid, (name, servers)), = window.agents().items()
             assert pid == agent.proc.pid and name.startswith("AI agent (pytest") and servers == ["t"]
             assert inventory.program_name(agent.proc.pid) == name
-            assert "1 AI agent connected" in window.summary.text() and window.sidebar.nav["agents"].count() == "1"
+            assert "1 AI agent connected" in window.sidebar.summary.text() and window.sidebar.nav["agents"].count() == "1"
             assert spin(3, lambda: told)
             assert told == [("An AI agent is using the instruments", f"{name} connected to t.")]
             assert f"{name} on t" in window.tray.toolTip()
@@ -1922,7 +1922,7 @@ def test_agents_page_sets_up_claude_code(window, monkeypatch):
         return subprocess.CompletedProcess(("claude", *args), code, "", "")
 
     monkeypatch.setattr(pages, "_claude", claude)
-    window.show_agents()
+    window.show_page("agents")
     page = window.agents_page
     assert window.pages.currentWidget() is page
     assert spin(3, lambda: page.status.text() == "not set up yet")
@@ -3016,17 +3016,6 @@ def test_grid_and_figures():
     assert grid.itemAt(0).widget() is tiles[-1]
     assert [ui.format_value(v) for v in (True, 3, 1000.0, 0.001, 2.5e9, 1e-7, [480, 640], "x")] == \
         ["on", "3", "1000", "0.001", "2.5e9", "1e-7", "480 × 640", "x"]
-
-
-def test_one_window_at_a_time():
-    qt.application()
-    first = manager._single_instance(tray_only=False)
-    try:
-        assert first is not None and first.isListening()
-        assert manager._single_instance(tray_only=False) is None         # the second start knocks and leaves
-        assert spin(3, lambda: first.hasPendingConnections())
-    finally:
-        first.close()
 
 
 def test_a_second_start_hands_the_window_its_activation_token(monkeypatch):

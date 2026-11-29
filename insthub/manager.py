@@ -270,9 +270,9 @@ class _Workers:
             else:
                 future.set_result(result)
 
-    def shutdown(self, wait: bool = False, cancel_futures: bool = True) -> None:
+    def shutdown(self) -> None:
         """No more jobs; those not started yet are cancelled, and each thread ends once its job does
-        (`wait` is not supported: nothing waits for them)."""
+        (nothing waits for them)."""
         with self._lock:
             self._closed = True
             threads = self._threads
@@ -293,10 +293,9 @@ class Manager(QtWidgets.QMainWindow):
     `style_app`: also give the application the window's palette (when the
     window is the whole program, as with `insthub gui`)."""
 
-    def __init__(self, backend: Backend | None = None, refresh_ms: int = REFRESH_MS, tray: bool = False,
-                 style_app: bool = False):
+    def __init__(self, refresh_ms: int = REFRESH_MS, tray: bool = False, style_app: bool = False):
         super().__init__()
-        self.backend = backend or Backend()
+        self.backend = Backend()
         self.settings = QtCore.QSettings("insthub", "gui")
         self._refresh_ms = refresh_ms
         self._style_app = style_app
@@ -325,7 +324,7 @@ class Manager(QtWidgets.QMainWindow):
         self._runs: list[recipes.Run] = []  # recipes started from this window (see start_recipe)
         self.recipe_ends: dict[tuple, tuple] = {}  # (file, name) -> (status, word, seconds, when) of its last run here
         self._logs: dict[str, pages.LogDialog] = {}
-        self._detail: tuple | None = None  # ("device", key, name) or ("server", key) while one is shown
+        self._detail: tuple | None = None  # ("device", key, name) or ("server", key) while one is shown, else None
         self.login_pending: dict[str, bool] = {}  # service -> the Starts at login asked, until it is done
         self.restarting: dict[str, dict] = {}  # server key -> a restart under way (see _restarting)
         self.outdated_here: list[str] = []  # why this window runs older insthub code (extensions.outdated_here)
@@ -343,7 +342,6 @@ class Manager(QtWidgets.QMainWindow):
         ui.use(ui.theme(str(self.settings.value("theme", "system"))))  # before any widget picks a colour
         self._build_add_menu()
         self.sidebar = pages.Sidebar(self)
-        self.summary = self.sidebar.summary
         self.devices_page = pages.DevicesPage(self)
         self.servers_page = pages.ServersPage(self)
         self.device_page = pages.DevicePage(self)
@@ -398,16 +396,15 @@ class Manager(QtWidgets.QMainWindow):
             action.triggered.connect(lambda *_: slot())
             return action
 
-        self.new_server = item("plus", "New server...", "Choose drivers for your instruments; insthub writes the "
-                               "config file and starts the server", self.new_server_dialog)
-        self.add_to_server = item("chip", "Add a device to a server...", "Another instrument in a server that runs "
-                                  "from a .toml config: written into it, then the server restarts",
-                                  self.add_device_dialog)
+        item("plus", "New server...", "Choose drivers for your instruments; insthub writes the config file and "
+             "starts the server", self.new_server_dialog)
+        item("chip", "Add a device to a server...", "Another instrument in a server that runs from a .toml config: "
+             "written into it, then the server restarts", self.add_device_dialog)
         self.add_service = item("servers", "Keep a server running...", "Run an existing .toml config or .py "
                                 "server in the background, at login or only when you start it (systemd user "
                                 "service)", self.add_service_dialog)
-        self.add_remote = item("globe", "Devices on another computer...", "Ask a server on another computer which "
-                               "devices it has and list them in devices.toml", self.remote_dialog)
+        item("globe", "Devices on another computer...", "Ask a server on another computer which devices it has "
+             "and list them in devices.toml", self.remote_dialog)
         menu.addSeparator()
         self.add_sim = item("live", "Simulated instruments", "Start insthub sim: a scope, a generator, a camera and "
                             "a spectrum analyzer, without hardware", self.start_simulator)
@@ -842,7 +839,7 @@ class Manager(QtWidgets.QMainWindow):
     def _go(self, page: QtWidgets.QWidget, select: str, detail: tuple | None, why: str,
             ask: bool = True) -> bool:
         """Show `page`, with `select` chosen in the sidebar and `detail` as what it shows (see
-        _selected); first, if a code box of the page shown has edits not saved, whether to save them
+        _detail); first, if a code box of the page shown has edits not saved, whether to save them
         (_may_leave; `why`: what is about to happen, as in "Save them before you <why>?").  Not
         `ask`: the window goes elsewhere itself, as render() does (the page shown is gone, or a
         restart is over), and those edits stay on the page left.  Returns whether it went (the
@@ -911,10 +908,6 @@ class Manager(QtWidgets.QMainWindow):
             self.open_server(self._back[1], why="go back")
         else:
             self.show_page("devices" if self._detail[0] == "device" else "servers", why="go back")
-
-    def _selected(self) -> tuple | None:
-        """What is shown: ("device", server key, name), ("server", key), or None for a list."""
-        return self._detail
 
     def find(self) -> None:
         self.show_page("devices")
@@ -1000,9 +993,6 @@ class Manager(QtWidgets.QMainWindow):
         menu.exec(pos)
 
     # -- managing ------------------------------------------------------------
-    def show_agents(self) -> None:
-        self.show_page("agents")
-
     def device_action(self, s: Server, device: str, method: str) -> None:
         address = s.address
         doing = {"$open": f"Connecting {device}", "$release": f"Releasing {device}", "$pause": f"Pausing {device}",
@@ -1306,8 +1296,6 @@ class Manager(QtWidgets.QMainWindow):
             "stop": ("Stop", f"Stop the service {unit}?\n\nIts devices close their instruments. It starts again "
                              "with Start" + (", or the next time your services start (at login, or at boot with "
                                              "lingering)." if s.service.get("enabled") else ".")),
-            "restart": ("Restart", f"Restart {unit}?\n\nPrograms using it get an error for calls under way, then "
-                                   "reconnect by themselves."),
             "remove": ("Remove", f"Remove the service {unit}?\n\nIt is stopped and no longer starts at login. The "
                                  "server's own files are not touched."),
         }
@@ -1315,8 +1303,8 @@ class Manager(QtWidgets.QMainWindow):
             action, text = questions[what]
             if not self.confirm(f"{action} {unit}?", text, action):
                 return
-        doing = {"start": "Starting", "stop": "Stopping", "restart": "Restarting", "remove": "Removing"}[what]
-        done = {"start": "started", "stop": "stopped", "restart": "restarted", "remove": "removed"}[what]
+        doing = {"start": "Starting", "stop": "Stopping", "remove": "Removing"}[what]
+        done = {"start": "started", "stop": "stopped", "remove": "removed"}[what]
         self.act(f"{doing} {unit}", lambda: getattr(service, what)(name), f"{unit} {done}")
 
     def forget_remote(self, s: Server) -> None:
@@ -1690,8 +1678,8 @@ class Manager(QtWidgets.QMainWindow):
         for job in self._runs:
             job.stop()  # (it returns at once, and the program waits to kill one that goes on; one already
             #              stopping is left to finish its finally blocks: a second stop does nothing)
-        self.probes.shutdown(wait=False, cancel_futures=True)
-        self.actions.shutdown(wait=False, cancel_futures=True)
+        self.probes.shutdown()
+        self.actions.shutdown()
         threading.Thread(target=self.backend.close, daemon=True).start()
 
     def _keep_unsaved(self) -> None:
@@ -1857,7 +1845,7 @@ class _Tray(QtWidgets.QSystemTrayIcon):
         if not rows:
             menu.addAction("No server is running").setEnabled(False)
         for agent in agents:
-            menu.addAction(agent).triggered.connect(lambda: (self.window.bring_up(), self.window.show_agents()))
+            menu.addAction(agent).triggered.connect(lambda: (self.window.bring_up(), self.window.show_page("agents")))
         menu.addSeparator()
         notify = menu.addAction("Notify me when something breaks")
         notify.setCheckable(True)
