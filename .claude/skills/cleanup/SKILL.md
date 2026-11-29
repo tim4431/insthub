@@ -35,6 +35,8 @@ Run everything from the repo root with the project's virtualenv.
 - Tests: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q -p no:cacheprovider <files>`. The whole suite takes about two minutes, so run the topic's own files while working and the whole suite before each commit.
 - Lint: `.venv/bin/ruff check insthub tests examples docs .claude/skills` (not `.`, which also lints the copies in `.claude/worktrees/`). The repo carries some findings already (blind `except Exception` at thread boundaries, `subprocess.run` without `check`). A topic must add none to the files it touched; record the count before you start. Never run `ruff format`: the repo is not formatted by it, and reformatting is a restyle.
 - Docs: `.venv/bin/python .claude/skills/cleanup/check_docs.py` checks every relative link and anchor in the Markdown files, and every `docs/....md#anchor` that code names in a comment or docstring.
+- Flaky under load: `test_manager.py::test_previews_show_the_last_frame_without_subscribing` can fail while other suites run; re-run it alone before suspecting a change.
+- Topics in parallel: give each its own worktree under `.claude/worktrees/`, started at local `main` (a fresh worktree may start at `origin/main`: `git reset --hard main` there first), then review and cherry-pick each topic's commits onto `main` and run the whole suite after each.
 - Core footprint: `tests/test_footprint.py` fails if `import insthub` loads anything beyond the core modules (`device`, `server`, `client`, `codec`, `wire`, `registry`, `errors`, `_version`). Moving code into the core must not add an import there.
 
 ### Topics and where they live
@@ -49,8 +51,8 @@ Topics follow the features, and most features span code, tests and docs.
 | Extensions and panels | `extensions.py` `insthub-extension.toml` `sim_ui.py` `examples/extension/` | `test_extensions` `test_example_extension` | `design.md#extensions`, guide sections on extensions and panels |
 | Recipes | `recipes.py` `examples/sim_recipes.py` | `test_recipes` | `design.md#recipes`, `guide.md#recipes` |
 | Live plots and device controls | `qt.py` `viewer.py` `controls.py` | `test_controls` `test_gui` | guide section on GUIs |
-| Manager window | `manager.py` `pages.py` `forms.py` `widgets.py` `inventory.py` | `test_manager` `test_operations` | `guide.md#the-manager-window` |
-| Code and TOML editors | `editor.py` `complete.py` | `test_editor` `test_complete` `test_editing` | `design.md#code-and-toml-editors` |
+| Manager window | `manager.py` `pages.py` `cookbook.py` `file_window.py` `systray.py` `forms.py` `widgets.py` `inventory.py` | `test_manager` `test_operations` | `guide.md#the-manager-window` |
+| Code and TOML editors | `editor.py` `complete.py` `complete_python.py` `complete_toml.py` | `test_editor` `test_complete` `test_editing` | `design.md#code-and-toml-editors` |
 
 ### Conventions to conform to
 
