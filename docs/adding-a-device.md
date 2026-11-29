@@ -363,10 +363,10 @@ The server reads its config file only when it starts. To change a setting:
   The same goes for the driver's code: the server loads it when it starts.
   Until it restarts, `insthub list` and the window mark it out of date (see
   [after changing code](running-servers.md#after-changing-code)). The window
-  edits the file as text too: on the server's page, **⋯ → Open lab.toml as
-  text** shows it in colour, offers insthub's keys, your driver's arguments
-  and their values as you type, underlines what is wrong, and offers to
-  restart the server once it is saved (see [editing in the
+  edits the file as text too, with **⋯ → Open lab.toml as text** on the
+  server's page. It shows the file in colour, offers insthub's keys, your
+  driver's arguments and their values as you type, underlines what is wrong,
+  and offers to restart the server once it is saved (see [editing in the
   window](guide.md#editing-in-the-window)).
 - **Or in a form in the window:** on the server's page, **⋯ → Edit lab.toml...**, or
   on a device's page, **⋯ → Edit in lab.toml...** (each named after the
@@ -404,11 +404,11 @@ last only as long as the server runs.
 next run of a periodic task, opens it again. On a device with a periodic task
 (one that acquires by itself), use Pause instead. **Pause** closes the session
 too, and then refuses every command, property and periodic task until
-**Resume**: a program that calls it gets `DevicePaused` (a kind of
+**Resume**. A program that calls it gets `DevicePaused` (a kind of
 `DeviceNotConnected`) at once, and the window shows the device as paused,
 since when, and which program paused it. A command or periodic task that is
 running when you pause finishes first (with the calls it makes to its own
-device on the way, a sweep, say), and no other starts after it; meanwhile the
+device on the way, a sweep, say), and no other starts after it. Meanwhile the
 window says "pausing", and `insthub pause` waits for it (Ctrl-C stops the
 waiting, not the pause). Resume opens the instrument again if it was open when
 it was paused; a lazy device not used yet stays closed. The window asks before it
@@ -507,7 +507,7 @@ device's page does. More in [extensions](guide.md#extensions) and in the
 | `[devices.psu] meta: set_level.dbm: write a parameter's name in quotes, as "set_level.dbm" = { ... }` | a parameter's name was written without quotes, which TOML reads as a table inside a table | quote it: `"set_level.dbm" = { min = -40 }` |
 | `lab.toml: Invalid value (at line 2, column 10)` | the file is not valid TOML there (here a key without a value) | fix that line |
 | a traceback that ends in `DriverError: [devices.psu]: mydriver:PowerSupply(...) failed: ...` (or `cannot load driver 'mydriver:PowerSupply': SyntaxError: ...`) | the driver's own code failed while the server made the device, or imported its module: not a problem of the file | the traceback above it shows where, in the driver |
-| **not connected:** and an error from the driver | the instrument is off, unplugged or at another address | fix it, then **Connect now** (or just use it) |
+| **not connected:** and an error from the driver | the instrument is off, unplugged or at another address | fix it, then **Connect now** (or use it: the next command opens it) |
 | `a server named 'lab' is already running` | two servers with one name | stop the other one, or rename one (`name` in `[server]`) |
 | `insthub.device("psu")` says the name is ambiguous (and `insthub states` gives `psu` an error) | two servers each have a device `psu` | device names must be unique on a computer: rename one table |
 | A method of the driver is not a command | its name starts with `_`, it is the driver's `close` method, or `include`/`exclude` leave it out | rename it, or adjust `include` / `exclude` |
