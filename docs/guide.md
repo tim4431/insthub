@@ -526,9 +526,9 @@ layout.addWidget(Controls(device, exclude=["live", "set_timebase"]))  # what the
 out (each takes a list of names, or one name). Writing a property or running a
 command that the device marks dangerous asks first. The controls start their
 calls with `qt.start`, so they never freeze the panel, also when the server has
-gone away, and they say an error in red under the setting or command it is
-about, in your program too. The controls show the device as it was when they
-were made; call `load(device.bus.describe())` on them to show it as it is now,
+gone away, and they say an error under the setting (in red, in your program
+too) or in the command's result. The controls show the device as it was when
+they were made; call `load(device.bus.describe())` on them to show it as it is now,
 for example after it was paused. `Settings` emits `changed(name, value)` once a
 value is set.
 

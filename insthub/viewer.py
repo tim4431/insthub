@@ -17,22 +17,21 @@ import time
 
 import numpy as np
 
+from . import widgets as ui
 from .device import busy_with, summarize
+
 from .qt import QtCore, QtGui, QtWidgets, application, deliver, run, watch  # isort: skip (binding before pyqtgraph)
 
 import pyqtgraph as pg  # isort: skip
 
-# Colours: a validated categorical palette (fixed order, colour-blind-safe between
-# neighbours) and chart chrome, each chosen separately for light and dark surfaces.
+# Colours for light and dark surfaces: the window's series palette (fixed order, colour-blind-safe
+# between neighbours) and secondary text (widgets.Theme), and chart chrome of the viewer's own.
 _THEMES = {
-    "light": {"surface": "#fcfcfb", "ink": "#0b0b0b", "ink2": "#52514e", "muted": "#898781", "grid": "#e1e0d9",
-              "axis": "#c3c2b7",
-              "series": ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]},
-    "dark": {"surface": "#1a1a19", "ink": "#f0efec", "ink2": "#c3c2b7", "muted": "#898781", "grid": "#2c2c2a",
-             "axis": "#383835",
-             "series": ["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#0ca30c", "#9085e9", "#e66767"]},
+    "light": {"surface": "#fcfcfb", "ink": "#0b0b0b", "ink2": ui.LIGHT.ink2, "muted": "#898781",
+              "axis": "#c3c2b7", "series": ui.LIGHT.series},
+    "dark": {"surface": "#1a1a19", "ink": ui.DARK.ink, "ink2": ui.DARK.ink2, "muted": "#898781",
+             "axis": "#383835", "series": ui.DARK.series},
 }
-_GOOD, _CRITICAL = "#0ca30c", "#d03b3b"
 _MAX_SERIES = 8
 _STRIP_POINTS = 600
 
@@ -82,8 +81,7 @@ class _StreamView:
     def _title(self) -> None:
         parts = [f"<span style='color:{self.theme['ink']}'>{self.name}</span>"]
         if self.latest is not None:
-            parts.append(f"{_short(self.latest.data)}")
-            parts.append(f"{self.rate:.1f} Hz")
+            parts += [_short(self.latest.data), f"{self.rate:.1f} Hz"]
         if self.readout:
             parts.append(self.readout)
         text = "  ·  ".join(parts)
@@ -181,14 +179,13 @@ class _StreamView:
 
     # -- hover ----------------------------------------------------------------
     def hover(self, scene_pos) -> None:
-        box = self.plot.vb
         if self.latest is None or not self.plot.sceneBoundingRect().contains(scene_pos):
             self.cursor.setVisible(False)
             if self.readout:
                 self.readout = ""
                 self._title()
             return
-        point = box.mapSceneToView(scene_pos)
+        point = self.plot.vb.mapSceneToView(scene_pos)
         if self.kind == "lines":
             self.cursor.setVisible(True)
             self.cursor.setPos(point.x())
@@ -261,14 +258,15 @@ class DevicePanel(QtWidgets.QWidget):
         deliver(self.bus.future("$describe"), self._on_describe, self._on_error)
 
     def _on_error(self, exc) -> None:
-        self.status.setText(f"<span style='color:{_CRITICAL}'>&#10005;</span> unreachable: {exc}")
+        self.status.setText(f"<span style='color:{ui.STATUS['bad']}'>&#10005;</span> unreachable: {exc}")
 
     def _on_describe(self, info: dict) -> None:
         st = info["status"]
         if st["connected"]:
-            text = f"<span style='color:{_GOOD}'>&#9679;</span> connected"
+            text = f"<span style='color:{ui.STATUS['good']}'>&#9679;</span> connected"
         else:
-            text = f"<span style='color:{_CRITICAL}'>&#10005;</span> not connected: {st['error'] or 'not opened yet'}"
+            text = (f"<span style='color:{ui.STATUS['bad']}'>&#10005;</span> not connected: "
+                    f"{st['error'] or 'not opened yet'}")
         if st["busy"]:
             text += f"<br>running: {busy_with(st)}" + (f" (+{st['queued']} queued)" if st["queued"] else "")
         self.title.setText(f"<b>{info['name']}</b> &nbsp; {info['type']}")

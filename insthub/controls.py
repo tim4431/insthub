@@ -472,19 +472,19 @@ class Commands(_Part):
         if self.described["commands"][name].get("dangerous") and not self.confirm(
                 f"Run {call}?", f"{DANGER}\n\nRun {name} {self.args.text()}".rstrip() + "?", "Run"):
             return
-        start = time.perf_counter()
+        began = time.perf_counter()
         self.result.setPlainText(f"Running {call}...")
         self.took.clear()
 
         def done(result):
             if self._for == token:
                 self.result.setPlainText("(no result)" if result is None else cli._show(result))
-                self.took.setText(f"{call}: {(time.perf_counter() - start) * 1e3:.1f} ms")
+                self.took.setText(f"{call}: {(time.perf_counter() - began) * 1e3:.1f} ms")
 
         def failed(exc):
             if self._for == token:
                 self.result.setPlainText(ui.error_text(exc))
-                self.took.setText(f"{call} failed after {(time.perf_counter() - start) * 1e3:.1f} ms")
+                self.took.setText(f"{call} failed after {(time.perf_counter() - began) * 1e3:.1f} ms")
 
         self.call(name, tuple(positional), keyword, done, failed)
 

@@ -9,8 +9,8 @@ pytest.importorskip("pyqtgraph")
 
 from qt_helpers import spin
 
-import insthub  # noqa: E402
-from insthub import qt, sim, viewer  # noqa: E402
+import insthub
+from insthub import qt, sim, viewer
 
 
 class Multi(insthub.Device):
@@ -38,45 +38,32 @@ def test_watch_and_deliver_run_in_the_gui_thread():
     assert threads == {threading.get_ident()}
 
 
-def test_nothing_is_delivered_for_a_widget_that_is_gone():
+@pytest.mark.parametrize("make", [
+    lambda call, done, error, owner: lambda **values: qt.deliver(call(**values), done, error, owner=owner),
+    lambda call, done, error, owner: qt.coalesce(call, done, error, owner=owner),
+    lambda call, done, error, owner: qt.follow(call, done, error=error, owner=owner),
+], ids=["deliver", "coalesce", "follow"])
+def test_an_answer_reaches_no_widget_that_is_gone(make):
     import gc
     from concurrent.futures import Future
 
     qt.application()
+    started, got = [], []
+
+    def call(**values):
+        started.append(Future())
+        return started[-1]
+
     window = qt.QtWidgets.QWidget()
-    label, got = qt.QtWidgets.QLabel(window), []
-    future = Future()
-    qt.deliver(future, got.append, got.append, owner=label)
-    del window
+    label = qt.QtWidgets.QLabel(window)
+    send = make(call, got.append, got.append, label)
+    send(level=1)
+    assert spin(3, lambda: started)                                 # (coalesce, follow: off the GUI thread)
+    del window, label
     gc.collect()                                                    # the label goes with its window ...
-    future.set_result("late")                                       # ... before the answer comes
+    started[0].set_result("late")                                   # ... before the instrument answers
     spin(0.2)
     assert got == []
-
-
-def test_a_coalesced_or_followed_answer_reaches_no_widget_that_is_gone():
-    import gc
-    from concurrent.futures import Future
-
-    qt.application()
-    for make in (lambda call, done, error, owner: qt.coalesce(call, done, error, owner=owner),
-                 lambda call, done, error, owner: qt.follow(call, done, error=error, owner=owner)):
-        started, got = [], []
-
-        def call(started=started, **values):
-            started.append(Future())
-            return started[-1]
-
-        window = qt.QtWidgets.QWidget()
-        label = qt.QtWidgets.QLabel(window)
-        send = make(call, got.append, got.append, label)
-        send(level=1)
-        assert spin(3, lambda started=started: started)            # (started off the GUI thread)
-        del window, label
-        gc.collect()                                                    # the panel is closed ...
-        started[0].set_result("late")                                   # ... before the instrument answers
-        spin(0.2)
-        assert got == []
 
 
 class Connection:
