@@ -105,7 +105,6 @@ from .inventory import (
     server_state,
     spawn,
     tail,
-    terminate,
     toml_config,
     ui_log,
 )
@@ -902,7 +901,7 @@ class Manager(QtWidgets.QMainWindow):
             item(menu, "up", "Update", lambda: self.update_servers([s]))
         if u and running:
             item(menu, "stop", "Stop", lambda: self.service_action(s, "stop"))
-        elif running and s.pid and s.pid != os.getpid():
+        elif self.stoppable(s):
             item(menu, "stop", "Stop", lambda: self.stop_server(s))
         if self.log_source(s):
             item(menu, "logs", "Logs", lambda: self.show_logs(s))
@@ -1195,14 +1194,26 @@ class Manager(QtWidgets.QMainWindow):
             return
         self.say(f"Opening {what}...", 4000)
 
+    def stoppable(self, s: Server) -> bool:
+        """Whether Stop asks the server itself (stop_server): one running on this computer that is not
+        a service (systemd stops that) and not inside this window; or one on another computer that
+        answers and can be asked (its insthub has the server call "stop")."""
+        if s.origin == "local":
+            return not s.service and bool(s.pid) and s.pid != os.getpid()
+        return s.origin == "remote" and s.supports("stop")
+
     def stop_server(self, s: Server) -> None:
+        """Stop, for a server that stoppable() allows: once confirmed, it is asked to stop on a worker
+        (Backend.stop), which returns once its devices have closed their instruments."""
+        elsewhere = s.origin == "remote"
+        where = f" on another computer ({s.address})" if elsewhere else ""
+        again = "Nothing on this computer can start it again." if elsewhere else \
+            "It is not a service, so nothing starts it again by itself."
         if not self.confirm(f"Stop {s.name}?",
-                            f"Stop the server “{s.name}”?\n\nIts devices close their instruments, and programs "
-                            "using them get errors until it runs again. It is not a service, so nothing starts it "
-                            "again by itself.", "Stop"):
+                            f"Stop the server “{s.name}”{where}?\n\nIts devices close their instruments, and "
+                            f"programs using them get errors until it runs again. {again}", "Stop"):
             return
-        pid = s.pid
-        self.act(f"Stopping {s.name}", lambda: terminate(pid), f"{s.name}: asked to stop")
+        self.act(f"Stopping {s.name}", lambda: self.backend.stop(s), f"{s.name} stopped")
 
     def service_action(self, s: Server, what: str) -> None:
         name = s.service["name"]
@@ -1244,7 +1255,7 @@ class Manager(QtWidgets.QMainWindow):
         if s.origin == "local" and path.is_file():
             return str(path), f"{s.name}: output", lambda: tail(path)
         address = s.address
-        if address and "logs" in ((s.probe or {}).get("info") or {}).get("features", ()):
+        if address and s.supports("logs"):
             return (f"logs:{address}", f"{s.name}: log",
                     lambda: log_text(self.backend.client(address).logs(500)))
         return None
@@ -1303,10 +1314,14 @@ class Manager(QtWidgets.QMainWindow):
                      f"{done}{service.PREFIX}{name} {what}ed", after=lambda: over() if failed else None)
             return
         command, name, cwd = list(proc.process.args), name or s.name, proc.cwd
+        asked = s.supports("stop")
         proc.quiet = True  # (its end is not news)
 
         def stop_and_start():  # all on the worker: if the window is quit meanwhile, the server still starts
-            proc.process.terminate()  # SIGTERM: the server closes its instruments, then ends
+            if asked:
+                self.backend.stop(s)  # it closes its instruments, then ends
+            else:  # its Python holds an older insthub: SIGTERM (which on Windows ends it at once)
+                proc.process.terminate()
             proc.process.wait(30)
             return spawn(command, server_log(name), name, cwd)
 

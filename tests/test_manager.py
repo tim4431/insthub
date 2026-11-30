@@ -1713,7 +1713,8 @@ def test_other_programs_and_stopping_a_server(window, spawned, monkeypatch):
         monkeypatch.setattr(window, "confirm", lambda *a: asked.append(a) or True)
         window.server_page.stop.click()
         spawned.proc.wait(10)
-        assert asked and spawned.proc.returncode == 0                        # SIGTERM: a clean shutdown
+        assert asked and spawned.proc.returncode == 0                        # a clean shutdown, asked over
+        assert b"server 'child' stops: asked by " in spawned.proc.stderr.read()  # its connection (not SIGTERM)
         assert spin(5, lambda: "local:child" not in window.servers)
     finally:
         watcher.terminate()
@@ -1766,13 +1767,38 @@ def test_services_and_remote_devices(monkeypatch, tmp_path):
             assert not page.forget.isVisible()                               # [servers]: nothing it may remove
             window.open_server("remote:tcp://127.0.0.1:1")
             assert "Does not answer" in page.state.text() and "devices.toml" in page.header.subtitle.text()
-            assert page.forget.isVisible()
+            assert page.forget.isVisible() and page.stop.isHidden()          # (nothing there to ask)
             window.forget_remote(window.servers["remote:tcp://127.0.0.1:1"])  # Remove from devices.toml
             assert spin(5, lambda: "remote:tcp://127.0.0.1:1" not in window.servers)
             assert registry.static_devices() == {}
         finally:
             window.close()
             spin(0.1)
+
+
+def test_a_server_on_another_computer_is_stopped_from_here(window, far, monkeypatch):
+    registry.devices_file().write_text(f'[servers]\nlabpc = "{far}"\n')
+    key = f"remote:{far}"
+    assert spin(10, lambda: word(window, "server", key) == "running")
+    shown = []
+    monkeypatch.setattr(qt.QtWidgets.QMenu, "exec", lambda self, *a: shown.extend(a.text() for a in self.actions()))
+    info = window.servers[key].probe["info"]
+    features, info["features"] = info["features"], [f for f in info["features"] if f != "stop"]
+    window.server_menu(key, None)
+    window.open_server(key)
+    page = window.server_page
+    assert "Stop" not in shown and page.stop.isHidden()                 # an older insthub there: nothing to ask
+    info["features"], shown[:] = features, []
+    window.server_menu(key, None)
+    window.render()
+    assert "Stop" in shown and not page.stop.isHidden()                 # any program may stop a server
+    asked = []
+    monkeypatch.setattr(window, "confirm", lambda title, text, action: asked.append(text) or True)
+    page.stop.click()
+    assert f"Stop the server “far” on another computer ({far})?" in asked[0]
+    assert "Nothing on this computer can start it again." in asked[0]
+    assert spin(10, lambda: word(window, "server", key) == "unreachable")
+    assert page.stop.isHidden()
 
 
 def test_a_server_here_that_devices_toml_names_by_another_address_has_one_card(window):
@@ -2452,7 +2478,8 @@ def test_restart_of_a_server_started_here_asks_runs_once_and_comes_back(window, 
     log = inventory.server_log("x")
     monkeypatch.setattr(manager, "spawn", lambda *a: spawned.append(a) or inventory.Launched(Proc(4343), log, "x"))
     window._spawned.append(inventory.Launched(Proc(4242), log, "x"))
-    s = type("S", (), {"service": None, "pid": 4242, "name": "x", "key": "local:x", "origin": "local"})()
+    s = type("S", (), {"service": None, "pid": 4242, "name": "x", "key": "local:x", "origin": "local",
+                       "address": None, "supports": lambda self, feature: False})()   # (an older insthub: SIGTERM)
     answers = [False, True, True]
     monkeypatch.setattr(window, "confirm", lambda *a: answers.pop(0))
     window.restart_server(s, ask=True)                                     # Cancel: nothing happens
@@ -2894,6 +2921,7 @@ def test_editing_restarts_the_server_that_reads_the_config(window, tmp_path, mon
                     not in (None, first) and word(window, "device", "local:edited", "scope") == "connected")
         assert "points = 64" in path.read_text()
         assert insthub.device("scope").get_waveform().volts.shape == (64,)   # the new config is in effect
+        assert "server 'edited' stops: asked by " in inventory.server_log("edited").read_text()  # (not SIGTERM)
     finally:
         for proc in window._spawned:
             proc.process.terminate()

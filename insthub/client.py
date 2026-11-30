@@ -313,6 +313,11 @@ class _LocalTransport:
             rt, sink = sub._sink
             rt.remove_sink(sub.stream, sink)
 
+    def stop(self, by: str, timeout: float) -> bool:
+        """Ask the server to stop (see Client.stop); whether it has within `timeout` seconds."""
+        self.request("", "stop", (by,), {}).result(timeout)
+        return self._server._done.wait(timeout)
+
     def close(self) -> None:
         pass
 
@@ -333,6 +338,7 @@ class _SocketTransport:
         self._subs: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
         self._gone: set[int] = set()
         self._reconnecting = False
+        self._reader: threading.Thread | None = None  # the reader thread of the connection now
         self.closed = False
         self.hello: dict = {}
         self._connect(connect_timeout)
@@ -356,10 +362,11 @@ class _SocketTransport:
             sock.close()
             raise ConnectionLost(f"handshake with {self.address} failed: {e}") from None
         pending: dict[int, CallFuture] = {}
+        thread = threading.Thread(target=self._read, args=(sock, reader, pending),
+                                  name=f"insthub:client:{self.address}", daemon=True)
         with self._lock:
-            self._sock, self._pending = sock, pending
-        threading.Thread(target=self._read, args=(sock, reader, pending),
-                         name=f"insthub:client:{self.address}", daemon=True).start()
+            self._sock, self._pending, self._reader = sock, pending, thread
+        thread.start()
 
     def _reconnect_now(self) -> None:
         with self._connect_lock:
@@ -496,6 +503,25 @@ class _SocketTransport:
     def unsubscribe(self, sub: Subscription) -> None:
         self._subs.pop(sub._id, None)
         self._forget(sub._id)
+
+    def stop(self, by: str, timeout: float) -> bool:
+        """Ask the server to stop (see Client.stop), then wait until it closes this connection, which
+        it does once its devices have closed their instruments: whether it did within `timeout`
+        seconds.  The transport is closed before the call is sent, so that nothing connects again
+        once the server is gone: neither a call made meanwhile nor a subscription (see _lost)."""
+        end = time.monotonic() + timeout
+        with self._connect_lock:  # (no reconnect under way meanwhile)
+            if self._sock is None and not self.closed:
+                self._connect(3.0)  # gone since the last call: connected again first, as a call is
+            self.closed, reader = True, self._reader
+        try:
+            self.request("", "stop", (by,), {}, retry=False).result(timeout)
+            reader.join(max(0.0, end - time.monotonic()))  # (it ends once it has read the end of the connection)
+            return not reader.is_alive()
+        except TimeoutError:  # no reply at all
+            return False
+        finally:
+            self.close()
 
     def _forget(self, sub_id: int) -> None:
         """Tell the server to stop sending a subscription nobody holds any more."""
@@ -835,6 +861,20 @@ class Client:
                            "no log for others to read: update insthub there and restart it, or read its output "
                            "where it runs (its terminal, or `insthub service logs NAME` on that computer)")
         return self._t.request("", "logs", (n, level, since), {}).result(self.timeout or _BUS_TIMEOUT)
+
+    def stop(self, timeout: float = 30.0) -> None:
+        """Stop the server: its devices close their instruments, then it closes its connections
+        (`insthub serve` and `insthub sim` then end; a program that hosts a server goes on).  Any
+        program that reaches a server may stop it.  Returns once the server has closed this
+        connection, so once its instruments are closed; this client is closed then too.  Raises
+        BusError for a server older than this, or one that has not stopped within `timeout` s."""
+        name = self._t.hello.get("server") or self.address
+        if not self.supports("stop"):
+            raise BusError(f"{name} runs an older insthub, which cannot be asked to stop: stop it where it was "
+                           "started (Ctrl-C in its terminal, or `insthub service stop NAME` on that computer)")
+        if not self._t.stop(program_label(), timeout):
+            raise BusError(f"{name} has not stopped within {timeout:g} s (a device that takes long to close "
+                           "its instrument?)")
 
     def devices(self) -> list[str]:
         return list(self.info()["devices"])

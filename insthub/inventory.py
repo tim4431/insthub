@@ -2,8 +2,8 @@
 There is no Qt here: the window calls these on its worker threads (everything
 that may block) or with what they returned (everything else), and shows it.
 
-    Backend          finds the servers (the registry folder, devices.toml, systemd) and
-                     asks each how it is; one connection per server; every method may block
+    Backend          finds the servers (the registry folder, devices.toml, systemd), asks
+                     each how it is (one connection per server), stops one; every method may block
     Server           a server as the window knows it: where it is, its process and service,
                      what it said when last asked, how fast its streams go, previews
     server_state()   (status, word, sentence) of a server, and device_state() of a device:
@@ -117,6 +117,19 @@ class Backend:
              timeout: float = ACTION_TIMEOUT):
         return self.client(address)._t.request(device, method, args, kwargs or {}).result(timeout)
 
+    def stop(self, s: Server) -> None:
+        """Stop a server: it is asked over a connection of its own (Client.stop), and this returns once
+        its devices have closed their instruments.  (Not the window's connection, which a scan closes
+        once the server is gone from the registry folder, before its instruments are closed: forget.)
+        A server of an older insthub cannot be asked: one on this computer gets SIGTERM instead, which
+        it handles the same way (on Linux and macOS; on Windows SIGTERM would end it at once), and for
+        any other, Client.stop raises a BusError that says to stop it where it was started."""
+        if s.origin == "local" and os.name == "posix" and not s.supports("stop"):
+            os.kill(s.pid, signal.SIGTERM)
+        else:
+            with connect(s.address, connect_timeout=2.0) as client:
+                client.stop()
+
     def latest(self, address: str, device: str, stream: str) -> tuple | None:
         """The last frame of a stream, made small: (seq, time, kind, data, unit), or None.
         `$latest` is answered by the server's connection thread: it neither waits for the
@@ -207,11 +220,6 @@ def command_name(argv: list[str]) -> str:
     return text if len(text) <= 60 else text[:57] + "..."
 
 
-def terminate(pid: int) -> None:
-    """Ask a server on this computer to stop (it closes its instruments first)."""
-    os.kill(pid, signal.SIGTERM)
-
-
 def server_log(name: str) -> Path:
     """Where the output of a server this window started goes (the runtime folder, so it is gone at logout)."""
     return registry.runtime_dir() / f"{name}.log"
@@ -292,13 +300,16 @@ def spawn(command: list[str], log: Path, title: str, cwd: str | Path | None = No
     ui_log), which a server's Logs button shows, and Launched.failure() reads when it fails.  The
     log keeps what earlier runs wrote: each run starts with a line that says when, and what ran.
     `env`: its environment (default: this program's)."""
+    # Windows has no sessions: there it gets a process group of its own, which Ctrl-C in the starter's
+    # console does not reach, and no console window (from pythonw it would get one, and closing it ends it).
+    detached = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} \
+        if os.name == "nt" else {"start_new_session": True}
     with open(log, "ab") as out:
         out.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')}: {shlex.join(map(str, command))}\n".encode())
         out.flush()
         offset = out.tell()
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, cwd=cwd,
-                                   start_new_session=True, env={**(os.environ if env is None else env),
-                                                                "PYTHONUNBUFFERED": "1"})
+                                   env={**(os.environ if env is None else env), "PYTHONUNBUFFERED": "1"}, **detached)
     return Launched(process, Path(log), title, cwd, offset=offset)
 
 
@@ -502,6 +513,11 @@ class Server:
 
     def device_names(self) -> list[str]:
         return list(self.probe["devices"]) if self.probe else list(self.declared)
+
+    def supports(self, feature: str) -> bool:
+        """Whether it has a feature (server.FEATURES), as its registry entry says (a server running
+        here) or its last probe (one that answered)."""
+        return feature in (self.entry or (self.probe or {}).get("info") or {}).get("features", ())
 
     @property
     def outdated(self) -> list[str]:

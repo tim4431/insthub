@@ -28,7 +28,9 @@ python scope_server.py
 ```
 
 Either way it runs until Ctrl-C, and then closes every instrument properly.
-While it runs, `insthub list` in another terminal shows it.
+While it runs, `insthub list` in another terminal shows it, and `insthub
+stop scopes` stops it the same way (see [stopping a
+server](#stopping-a-server)).
 
 ## Keeping a server running
 
@@ -276,6 +278,35 @@ its output where it runs. In the window, a server's **Logs** button shows a
 service's journal, the output of a server the window started, and this log
 for any other server.
 
+## Stopping a server
+
+`insthub stop` stops a server from any computer that can reach it:
+
+```bash
+insthub stop lab                     # by the server's name, as insthub list shows it, or one of its devices'
+insthub -a tcp://labpc:8700 stop     # a server on another computer, by its address
+```
+
+It asks the server over its connection. The server replies, its devices
+close their instruments, and then it closes its connections. The command
+waits for that, then says so. `insthub serve`, `insthub sim` and a script
+that calls `insthub.serve(...)` then end. A program that hosts a server of
+its own (a notebook, a GUI) goes on without it. **Stop** in the window does
+the same, and `client.stop()` from Python.
+
+Any program that can reach a server may stop it, as it may call its
+devices' commands. So the window offers **Stop** for a server on another
+computer too, if it answers and its insthub can be asked. Nothing on this
+computer can start that one again.
+
+A service's server stopped this way stays stopped, as after `insthub service
+stop`: systemd restarts a service only after a crash. If it starts at
+login, it starts again the next time your user's services start.
+
+A server of an older insthub cannot be asked. On Linux and macOS, `insthub
+stop` and the window send one on this computer SIGTERM instead, which it
+handles as Ctrl-C. Elsewhere, stop it where it was started.
+
 ## Using insthub from an instrument's project
 
 insthub is a library that other projects depend on. It is not copied into
@@ -449,7 +480,8 @@ If `devices.toml` cannot be read, they say so, naming the file, and go on
 with this computer's servers.
 
 There is no password and no encryption. Anyone who can reach the port can use
-the instruments, so open a TCP port only on a network you trust.
+the instruments and stop the server, so open a TCP port only on a network
+you trust.
 
 ## Checklist for a new instrument
 
@@ -504,3 +536,10 @@ insthub is written to run on Windows but has not been run there. The
 differences: programs on one computer are connected through a local TCP port
 instead of a Unix socket, which any user of that computer can reach, and
 `insthub service` is not available.
+
+**Stop** and **Restart** in the window, and `insthub stop`, ask a server over
+its connection, as on Linux, so it closes its instruments first. A server of
+an older insthub cannot be asked, and on Windows SIGTERM ends a program at
+once, so only **Restart** sends it. A server the window starts has no
+console window of its own, and Ctrl-C in the terminal of the window does not
+reach it.

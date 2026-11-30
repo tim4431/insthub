@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import logging
 import os
 import socket
 import threading
@@ -228,10 +229,42 @@ def test_shortcuts_yield_to_device_commands(server):
     dev.bus.subscribe("state").close()               # the bus version is always there
 
 
+class Shutter(insthub.Device):
+    """Takes a moment to close, and notes that it has."""
+
+    def open(self):
+        self.closed = False
+
+    def close(self):
+        time.sleep(0.2)
+        self.closed = True
+
+
+@pytest.mark.parametrize("kind", ["inproc", "ipc", "tcp"])
+def test_any_client_may_stop_a_server_and_its_instruments_are_closed_once_it_has(kind, caplog):
+    caplog.set_level(logging.INFO, "insthub")
+    for devices in ([Shutter("shutter")], []):           # with none, it closes its connections at once
+        with insthub.Server("t", devices, tcp=0) as server:
+            address = {"inproc": "inproc://t", "ipc": server.addresses[0], "tcp": server.addresses[1]}[kind]
+            client = insthub.connect(address)
+            client.stop()                                 # its reply came (else: ConnectionLost), then the end ...
+            assert all(dev.closed for dev in devices)     # ... of the connection, once its instruments were closed
+            assert not server._running and client.closed and insthub.discover() == []
+    assert f"server 't' stops: asked by {insthub.client.program_label()} (" in caplog.text  # (in its log: who)
+
+
+def test_the_reply_to_stop_is_written_before_the_connection_closes(monkeypatch):
+    send_all = wire.send_all
+    monkeypatch.setattr(wire, "CAN_TRY_SEND", False)    # every reply waits for the writer thread, as on Windows
+    monkeypatch.setattr(wire, "send_all", lambda sock, segs: time.sleep(0.05) or send_all(sock, segs))
+    with insthub.Server("t", [], tcp=0) as server:       # (no devices: it would close the connections at once)
+        insthub.connect(server.addresses[1]).stop()      # else: ConnectionLost, its reply lost on the way
+
+
 def test_the_hello_says_version_and_features(client):
     assert client.info()["version"] == insthub.__version__
     assert client.features == FEATURES and not client.supports("teleport")
-    assert all(client.supports(name) for name in ("pause", "meta", "dangerous", "logs"))  # what clients ask for
+    assert all(client.supports(name) for name in ("pause", "meta", "dangerous", "logs", "stop"))  # what clients ask for
 
 
 def test_the_version_has_one_source():

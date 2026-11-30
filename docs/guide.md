@@ -390,6 +390,14 @@ in any thread (`insthub.server.keep_logs(everything=True)` does that for
 a program of your own). A server of an older insthub keeps none, and
 `logs()` raises a `BusError` that says so.
 
+**Stopping a server.** `client.stop()` stops the server, from any computer:
+its devices close their instruments, and then it closes its connections.
+It returns once they are closed, and the client is closed then too.
+`insthub serve`, `insthub sim` and `insthub.serve()` then end; a program
+that hosts a server of its own goes on without it. Any program that reaches
+a server may stop it. For a server of an older insthub, or one that has not
+stopped within 30 s (`timeout=`), it raises a `BusError` that says so.
+
 ## What can be sent
 
 Arguments, results and published data may be:
@@ -655,11 +663,13 @@ once and says what restarts (see [updating](running-servers.md#updating)).
 The window also says when it runs older insthub code itself, in its sidebar
 and on its Settings page. A service can be started, stopped, restarted and
 removed there, and **Starts at login** switched on or off; its page says how
-often systemd restarted it after a crash. A server started by hand can be
-stopped. **Logs** shows what a server logged: a service's journal, the
-output of a server the window started, or, for any other server (one
-started in a terminal, one on another computer), the last lines it keeps
-itself. **⋯ → Edit lab.toml...** changes its config
+often systemd restarted it after a crash. **Stop** stops any other server,
+also one on another computer that answers and whose insthub can be asked: it
+asks the server, which closes its instruments first (see [stopping a
+server](running-servers.md#stopping-a-server)). **Logs** shows what a
+server logged: a service's journal, the output of a server the window
+started, or, for any other server (one started in a terminal, one on another
+computer), the last lines it keeps itself. **⋯ → Edit lab.toml...** changes its config
 file in a form: only what you change is written, the file's comments stay,
 and **Save and restart** makes the server use it. The **Add a device** tile
 after its devices opens the same form with a new device in it (for a server
@@ -1349,6 +1359,8 @@ insthub list [--json]                          servers and devices on this compu
 insthub states [DEVICE ...] [--json]           what every device is like now (to save next to a data file);
                                                with -a, one server's; exit code 1 if what you asked for is missing
 insthub logs SERVER [-n N] [--level L] [-f]    what a server logged, from any computer; -f follows it
+insthub stop SERVER                            stop a server, from any computer, and wait until its
+                                               instruments are closed
 insthub info DEVICE                            commands, properties, streams, status; units, limits, choices,
                                                what is dangerous, and whether it is simulated
 insthub call DEVICE COMMAND [ARG ...] [KEY=VALUE ...] [--save FILE]

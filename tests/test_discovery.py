@@ -123,6 +123,18 @@ def test_subscriptions_resume_after_a_server_restart(spawned):
     sub.close()
 
 
+def test_a_server_asked_to_stop_ends_well_and_its_client_does_not_connect_again(spawned):
+    spawned.start()
+    client = insthub.connect(insthub.locate("scope"))
+    sub = client.scope.subscribe("ch1")
+    client.stop()
+    assert spawned.proc.wait(10) == 0                  # `insthub sim` ended, and well
+    assert sub.closed                                   # its subscription ended with it, not waiting for it
+    spawned.start()                                     # the same server again, at the same address:
+    with pytest.raises(insthub.ConnectionLost, match="was closed"):
+        client.ping()                                   # no call connects again
+
+
 def test_connecting_to_nothing():
     with pytest.raises(insthub.ConnectionLost, match="cannot connect"):
         insthub.connect("tcp://127.0.0.1:1")

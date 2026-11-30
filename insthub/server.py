@@ -13,7 +13,9 @@ therefore never stalls a device, and stream frames it has not been sent yet are
 replaced by newer ones (per subscription, unless it asked for a queue).
 
 A server's process keeps its last log records, which clients read with the
-server call "logs" from any computer (keep_logs).
+server call "logs" from any computer (keep_logs).  Any client may stop the
+server with the server call "stop" (Client.stop): it replies, then closes its
+devices, then every connection.
 """
 from __future__ import annotations
 
@@ -46,8 +48,8 @@ _UNIX_SOCKETS = hasattr(socket, "AF_UNIX") and os.name != "nt"
 #: that old and new insthub versions can share a lab.  Add a name with each one.
 #: "meta": describe() may carry metadata (units, limits, choices) and what a device is
 #: (extension, simulated); "dangerous": it marks what is dangerous to use; "logs": the
-#: server call "logs" (see keep_logs).
-FEATURES = frozenset({"pause", "meta", "dangerous", "logs"})
+#: server call "logs" (see keep_logs); "stop": the server call "stop" (see _stop_call).
+FEATURES = frozenset({"pause", "meta", "dangerous", "logs", "stop"})
 LOG_RECORDS = 1000  #: how many of its last log records a server's process keeps (keep_logs)
 
 _local_lock = threading.Lock()
@@ -261,6 +263,9 @@ class _Sender:
                         return
                     if self._fifo:
                         segs = self._fifo.popleft()
+                        if isinstance(segs, threading.Event):  # flush()'s mark: what came before it is written
+                            segs.set()
+                            segs = None
                     elif self._ready:
                         slot = self._ready.popleft()
                         if slot.pending:
@@ -280,9 +285,23 @@ class _Sender:
                 self._on_error()
                 return
 
+    def flush(self, timeout: float) -> None:
+        """Wait until the replies posted so far are written, or the connection is closed (at most
+        `timeout` seconds)."""
+        written = threading.Event()
+        with self._cond:
+            if self._closed or not (self._fifo or self._busy):
+                return
+            self._fifo.append(written)
+            self._kick()
+        written.wait(timeout)
+
     def close(self) -> None:
         with self._cond:
             self._closed = True
+            for segs in self._fifo:
+                if isinstance(segs, threading.Event):  # (flush() waits for it)
+                    segs.set()
             self._fifo.clear()
             self._ready.clear()
             self._cond.notify_all()
@@ -527,7 +546,7 @@ class Server:
         _log.info("server %r stopped", self.name)
 
     def serve_forever(self) -> None:
-        """Start, then block until Ctrl-C / SIGTERM / `stop()`."""
+        """Start, then block until Ctrl-C / SIGTERM / `stop()` (also a client's: the server call "stop")."""
         self.start()
         if threading.current_thread() is threading.main_thread():
             try:
@@ -686,7 +705,10 @@ class Server:
         whichever thread finishes the call.  `conn` is None for in-process callers."""
         try:
             if not device:
-                reply(True, self._server_call(method, args, conn))
+                if method == "stop":
+                    self._stop_call(args, reply, conn)
+                else:
+                    reply(True, self._server_call(method, args, conn))
                 return
             rt = self._runtime(device)
             if method[:1] != "$":
@@ -718,6 +740,24 @@ class Server:
         if method == "logs":  # args: n, level, since (see Client.logs)
             return _RECENT.select(*args)
         raise UnknownCommand(f"unknown server command {method!r}")
+
+    def _stop_call(self, args, reply, conn) -> None:
+        """The server call "stop", which any client may make (args: who asks; see Client.stop).  It
+        replies first, then stops on a thread of its own once the reply is written: stop() closes
+        every connection once the devices have closed their instruments, the caller's too, which
+        tells the caller that they have.  The program goes on if it does more than serve (a
+        notebook, `insthub sim --gui`)."""
+        who = _who(conn, args)
+        where = f"pid {who['pid']}" if "pid" in who else who.get("peer", "a connection")
+        _log.info("server %r stops: asked by %s (%s)", self.name, who.get("by", "a program"), where)
+        reply(True, None)
+
+        def stop():
+            if conn is not None:  # (the reply may wait for the writer thread, always on Windows,
+                conn.sender.flush(5.0)  # and closing the connection drops what waits)
+            self.stop()
+
+        threading.Thread(target=stop, name="insthub:stop").start()
 
     def __repr__(self) -> str:
         state = ", ".join(self.addresses) if self._running else "stopped"

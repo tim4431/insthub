@@ -322,7 +322,7 @@ of a long sweep.
 | A client program crashes. | Removes its subscriptions. Requests it had already sent still run. | Nothing. |
 | The server program crashes or is restarted. | Nothing can be done from inside. | Calls under way raise `ConnectionLost`. The next call reconnects. Subscriptions resume by themselves when the server is back. |
 | Somebody pauses the device (Pause in the window, `insthub pause`, `dev.bus.pause()`). | Refuses every call from then on, lets the command already running finish, then closes the session. Runs none of its commands, properties or periodic tasks until it is resumed. | Calls raise `DevicePaused` (a `DeviceNotConnected`) at once. `pause()` itself returns once the running command has finished. |
-| The server is stopped (Ctrl-C, or its service is stopped). | Lets the running command finish, cancels the ones still waiting, closes every instrument. | Waiting calls raise an error. |
+| The server is stopped (Ctrl-C, **Stop** in the window, `insthub stop`, `client.stop()`, or its service is stopped). | Lets the running command finish, cancels the ones still waiting, closes every instrument, then every connection. | Waiting calls raise an error. `client.stop()` returns once the instruments are closed. |
 | Something fails inside the server where no caller sees it (a periodic task, a lost instrument, a thread of the driver). | Logs it, and keeps the last 1000 log lines of its process in memory. | `insthub logs SERVER`, from any computer, or **Logs** in the window. |
 | A service's server crashes again and again. | systemd restarts it 5 s later each time, and gives up after 5 starts within 5 minutes. | The service is *failed*; `insthub service list` says how often it was restarted. |
 
@@ -357,7 +357,7 @@ survive the trip as what they were. The exact list is in the
 A connection starts with the bytes `INSTHUB1` from both sides, then the
 server's *hello*: its name, process id, devices, the protocol number, the
 insthub version it runs and its *features*. The features list what it can do
-beyond the first version of the protocol (`"pause"`, `"meta"`, `"dangerous"`, `"logs"`). A
+beyond the first version of the protocol (`"pause"`, `"meta"`, `"dangerous"`, `"logs"`, `"stop"`). A
 lab runs several insthub versions at once (servers started before a `git
 pull`, other computers), so:
 
@@ -491,8 +491,17 @@ sequenceDiagram
   saved, and a save writes only over the version that was read.
 - **What the window starts** (servers, the live view, UIs) runs in a session
   of its own, so it outlives the window, and writes its output to a log file
-  in the runtime folder (`inventory.spawn`). When one of them ends with an
-  error, the window shows the last lines of its log.
+  in the runtime folder (`inventory.spawn`). On Windows it runs in a process
+  group of its own instead, without a console window. When one of them ends
+  with an error, the window shows the last lines of its log.
+- **Stop** and **Restart** ask a server to stop over its connection (the
+  server call `stop`, through `Backend.stop`). The server replies, its
+  devices close their instruments, and then it closes its connections. The
+  worker thread waits for that, so the window knows when they are closed.
+  Any program may ask, so a server on another computer that answers gets
+  **Stop** too. A service is stopped through systemd. A server of an older
+  insthub cannot be asked: on this computer it gets SIGTERM. On Windows,
+  where SIGTERM ends a program at once, only Restart sends it.
 
 ## Why it is built this way
 

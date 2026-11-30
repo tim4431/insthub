@@ -379,7 +379,7 @@ does this setup with a click. See [AI agents](docs/agents.md).
 
 ## Status
 
-- 727 tests cover calls, streams, device lifecycle, finding servers,
+- 739 tests cover calls, streams, device lifecycle, finding servers,
   reconnecting, mixed insthub versions, the command line, config files,
   services, extensions, recipes, the GUIs, the agent interface, and how
   little `import insthub` loads. Run them with `python -m pytest tests`

@@ -398,7 +398,7 @@ last only as long as the server runs.
 | ... and keep everything else off it until you are done | **Pause** | `insthub pause psu` | `psu.bus.pause()` |
 | End the pause | **Resume** | `insthub resume psu` | `psu.bus.resume()` |
 | Open it now | **Connect now** | `insthub reopen psu` | `psu.bus.reopen()` |
-| Stop the server (and with it its devices) | **Stop** on the server's page | `insthub service stop lab` | |
+| Stop the server (and with it its devices) | **Stop** on the server's page | `insthub stop lab` | |
 
 **Release** closes the session; the next command from any program, or the
 next run of a periodic task, opens it again. On a device with a periodic task

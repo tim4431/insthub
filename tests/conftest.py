@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import subprocess
@@ -102,6 +103,34 @@ def spawned():
     child = Spawned()
     yield child
     child.stop()
+
+
+@pytest.fixture
+def far(tmp_path):
+    """A server "on another computer" (`python -m insthub sim --name far`): it announces itself in a
+    folder this test's programs do not look in, so it is reached only through its TCP address, which
+    the fixture gives."""
+    elsewhere = tmp_path / "elsewhere"
+    proc = subprocess.Popen([sys.executable, "-m", "insthub", "sim", "--name", "far", "--tcp", "0"],
+                            env={**os.environ, "INSTHUB_DIR": str(elsewhere)}, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+
+    def address():
+        try:
+            entry = json.loads((elsewhere / "far.json").read_text())
+        except (OSError, ValueError):
+            return None
+        return next((a for a in entry["addresses"] if a.startswith("tcp://")), None)
+
+    end = time.monotonic() + 10
+    try:
+        while address() is None:
+            assert time.monotonic() < end and proc.poll() is None, "the far server did not come up"
+            time.sleep(0.02)
+        yield address()
+    finally:
+        proc.terminate()
+        proc.wait(10)
 
 
 # ---------------------------------------------------------------- the window's tests (they import Qt)

@@ -1,14 +1,16 @@
-"""Operations: a server's log read from elsewhere, every device's state at once, servers on other
-computers found from devices.toml, and connecting with a time limit."""
+"""Operations: a server's log read from elsewhere, a server stopped from elsewhere, every device's
+state at once, servers on other computers found from devices.toml, and connecting with a time limit."""
 import json
 import logging
 import os
+import signal
 import socket
 import subprocess
 import sys
 import textwrap
 import threading
 import time
+import types
 
 import pytest
 
@@ -48,30 +50,6 @@ def wait_for(condition, seconds=10.0):
             return True
         time.sleep(0.02)
     return False
-
-
-@pytest.fixture
-def far(tmp_path):
-    """A server "on another computer": it announces itself in a folder this test's programs do not
-    look in, so it is reached only through its TCP address."""
-    elsewhere = tmp_path / "elsewhere"
-    proc = subprocess.Popen([sys.executable, "-m", "insthub", "sim", "--name", "far", "--tcp", "0"],
-                            env={**os.environ, "INSTHUB_DIR": str(elsewhere)}, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
-
-    def address():
-        try:
-            entry = json.loads((elsewhere / "far.json").read_text())
-        except (OSError, ValueError):
-            return None
-        return next((a for a in entry["addresses"] if a.startswith("tcp://")), None)
-
-    try:
-        assert wait_for(address), "the far server did not come up"
-        yield address()
-    finally:
-        proc.terminate()
-        proc.wait(10)
 
 
 def test_a_server_keeps_its_log_for_others_to_read():
@@ -192,6 +170,83 @@ def test_insthub_logs_follows_a_server_across_a_restart(spawned, monkeypatch, ca
     assert len(lines) > 3 and lines[1:3] == ["--- child does not answer; waiting for it", "--- child started again"]
     new = next(s["pid"] for s in registry.servers() if s["server"] == "child")
     assert new != old and any("server 'child' up" in line for line in lines[3:])   # the new run's, from its start
+
+
+def test_insthub_stop_stops_a_server_here_or_on_another_computer(spawned, far, capsys):
+    spawned.start()
+    code, out, _ = run(capsys, "stop", "child")
+    assert code == 0 and out.startswith("child stopped: its devices have closed their instruments")
+    assert spawned.proc.wait(10) == 0 and registry.servers() == []     # it ended well, and its entry is gone
+    registry.devices_file().write_text(f'[servers]\nlabpc = "{far}"\n')
+    code, out, _ = run(capsys, "stop", "far")                          # by the name it gives itself, from here
+    assert code == 0 and out.startswith("far stopped")
+    with pytest.raises(insthub.ConnectionLost):
+        insthub.connect(far)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows: SIGTERM would end a server at once, so none is sent")
+def test_a_server_of_an_older_insthub_gets_sigterm_here_and_is_left_alone_elsewhere(spawned, far, monkeypatch,
+                                                                                    capsys):
+    monkeypatch.setattr(client.Client, "supports", lambda self, feature: feature != "stop")  # as its hello says
+    spawned.start()
+    code, out, _ = run(capsys, "stop", "child")
+    assert code == 0 and "child runs an older insthub: sent it SIGTERM" in out
+    assert spawned.proc.wait(10) == 0
+    code, _, err = run(capsys, "-a", far, "stop")
+    assert code == 1 and "far runs an older insthub, which cannot be asked to stop: stop it where it was" in err
+    with insthub.connect(far) as there:
+        assert there.ping() < 1                                            # it still runs
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows: SIGTERM would end a server at once, so none is sent")
+def test_the_window_asks_a_server_to_stop_and_sends_sigterm_only_to_an_older_one_here(spawned, monkeypatch):
+    kills, kill = [], os.kill
+    monkeypatch.setattr(os, "kill", lambda pid, sig: kills.append((pid, sig)) if sig == signal.SIGTERM else
+                        kill(pid, sig))
+    backend = inventory.Backend()
+    spawned.start()
+    entry = next(e for e in registry.servers() if e["server"] == "child")
+    backend.stop(inventory.Server("local:child", "child", "local", entry["addresses"], pid=entry["pid"], entry=entry))
+    assert spawned.proc.wait(10) == 0 and kills == []                  # asked over its connection
+    old = {**entry, "features": ["pause", "logs"]}                     # an older insthub here: SIGTERM
+    backend.stop(inventory.Server("local:old", "old", "local", entry["addresses"], pid=4242, entry=old))
+    assert kills == [(4242, signal.SIGTERM)]
+    monkeypatch.setattr(server, "FEATURES", server.FEATURES - {"stop"})  # and on another computer: nothing to do
+    with insthub.Server("old", [sim.Loopback()], tcp=0) as srv:
+        elsewhere = inventory.Server(f"remote:{srv.addresses[1]}", "old", "remote", [srv.addresses[1]])
+        with pytest.raises(insthub.BusError, match="old runs an older insthub, which cannot be asked to stop"):
+            backend.stop(elsewhere)
+        monkeypatch.setattr(inventory, "os", types.SimpleNamespace(name="nt", kill=os.kill))  # nor here on
+        with pytest.raises(insthub.BusError, match="older insthub"):     # Windows, where SIGTERM would end it
+            backend.stop(inventory.Server("local:old", "old", "local", srv.addresses, pid=4242, entry=old))
+        assert srv._running and len(kills) == 1
+    backend.close()
+
+
+class Shutter(insthub.Device):
+    """Takes a moment to close, and notes that it has."""
+
+    def open(self):
+        self.closed = False
+
+    def close(self):
+        time.sleep(1.0)
+        self.closed = True
+
+
+def test_the_window_waits_for_the_instruments_of_a_server_it_stops_though_a_scan_forgets_it():
+    backend, shutter = inventory.Backend(), Shutter("shutter")
+    with insthub.Server("slow", [shutter], tcp=0) as srv:
+        entry = next(e for e in registry.servers() if e["server"] == "slow")
+        s = inventory.Server("local:slow", "slow", "local", srv.addresses, pid=entry["pid"], entry=entry)
+        backend.probe(s.address)                                           # the window's connection to it ...
+        scan = threading.Thread(target=lambda: wait_for(lambda: registry.servers() == []) and
+                                backend.forget(s.address))                 # ... closed once it is gone from
+        scan.start()                                                       # the registry folder
+        backend.stop(s)
+        assert shutter.closed
+        scan.join()
+    backend.close()
 
 
 def test_an_exception_of_the_main_thread_is_logged_unless_the_program_has_its_own_hook(tmp_path):

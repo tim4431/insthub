@@ -25,7 +25,6 @@ widgets.py draws it.
 from __future__ import annotations
 
 import json
-import os
 import shlex
 import shutil
 import subprocess
@@ -780,10 +779,9 @@ class ServerPage(_Page):
                        if names else None)
 
         running = s.origin == "local"
-        mine = s.pid == os.getpid()
         restartable = running and self._restartable(s)
         self.start.setVisible(bool(u) and not running)
-        self.stop.setVisible((bool(u) and running) or (running and not u and bool(s.pid) and not mine))
+        self.stop.setVisible((bool(u) and running) or self.window.stoppable(s))
         self.restart.setVisible(restartable)
         steps = self.window.update_plan(s)
         self.update_button.setVisible(bool(steps))
