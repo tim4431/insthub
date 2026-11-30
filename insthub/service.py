@@ -322,8 +322,10 @@ def _need_systemd() -> None:
     """Raises BusError unless this computer has systemd user services (Linux, in a login session)."""
     if shutil.which("systemctl") is None or not os.environ.get("XDG_RUNTIME_DIR"):
         raise BusError("`insthub service` needs systemd user services (Linux, in a login session). "
-                       "Elsewhere, the manager window keeps servers running: Starts with this window on a "
-                       "server's page (see docs/running-servers.md#servers-that-start-with-the-window).")
+                       "Elsewhere, the manager window keeps servers running: Keep a server running... in its "
+                       "Add menu starts a server file now and whenever the window opens, and Starts with this "
+                       "window on the page of a server it started does the same (see "
+                       "docs/running-servers.md#servers-that-start-with-the-window).")
 
 
 def _systemctl(*args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -344,6 +346,7 @@ def install(target: str | Path, name: str | None = None, start: bool = True, pyt
     `login`: start it at every login (default: as `start`); False: only when started by hand."""
     from .extensions import python_for  # (here: the extensions are only looked for when installing)
 
+    _need_systemd()  # (before the drivers are checked and its unit written)
     target = Path(target).expanduser().resolve()
     name = name or target.stem
     if python is None:
@@ -382,6 +385,7 @@ def install(target: str | Path, name: str | None = None, start: bool = True, pyt
 
 
 def _unit(name: str) -> str:
+    _need_systemd()
     path = unit_dir() / f"{PREFIX}{name}.service"
     if not path.exists():
         raise BusError(f"no service {PREFIX}{name} (see `insthub service list`)")
@@ -659,6 +663,7 @@ def _cannot_start(unit: dict) -> str | None:
 
 def journal(name: str, lines: int = 200) -> str:
     """The service's recent output, as text."""
+    _need_systemd()
     command = ["journalctl", "--user", "-u", f"{PREFIX}{name}.service", "-n", str(lines), "--no-pager",
                "-o", "short-iso"]
     try:
@@ -670,6 +675,7 @@ def journal(name: str, lines: int = 200) -> str:
 
 def logs(name: str, follow: bool = False, lines: int = 50) -> int:
     """Show the service's output (journalctl)."""
+    _need_systemd()
     command = ["journalctl", "--user", "-u", f"{PREFIX}{name}.service", "-n", str(lines), "--no-pager"]
     if follow:
         command.append("-f")

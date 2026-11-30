@@ -50,6 +50,7 @@ class Services:
         self.folder, self.units = folder / "systemd" / "user", {}
         self.folder.mkdir(parents=True)
         monkeypatch.setenv("XDG_CONFIG_HOME", str(folder))
+        monkeypatch.setattr(service, "_need_systemd", lambda: None)
         monkeypatch.setattr(service, "_systemctl", self)
         monkeypatch.setattr(service, "journal", lambda name, lines=200: f"the last {lines} lines of {name}")
         self.calls = []
@@ -106,10 +107,16 @@ def test_without_systemd_there_are_no_services_at_all(tmp_path, monkeypatch, cap
     services (the window), but what to do instead."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
-    with pytest.raises(insthub.BusError, match="needs systemd user services.*Starts with this window"):
+    cfg = tmp_path / "lab.toml"
+    cfg.write_text('[devices.echo]\ndriver = "insthub.sim:Loopback"\n')
+    with pytest.raises(insthub.BusError, match="needs systemd user services.*Keep a server running"):
         service.units()
     assert cli.main(["service", "list"]) != 0
-    assert "Starts with this window" in capsys.readouterr().err
+    assert "Keep a server running" in capsys.readouterr().err
+    for action in (["install", str(cfg)], ["logs", "lab"], ["stop", "lab"]):  # each says so, and changes nothing
+        assert cli.main(["service", *action]) != 0
+        assert "needs systemd user services" in capsys.readouterr().err
+    assert not (tmp_path / "systemd").exists()
 
 
 @pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="needs systemd")
@@ -167,6 +174,7 @@ def test_install_refuses_the_user_wide_command(tmp_path, monkeypatch):
     python = tool / "bin" / "python"
     python.write_text("")
     python.chmod(0o755)
+    monkeypatch.setattr(service, "_need_systemd", lambda: None)
     monkeypatch.setattr(service, "_systemctl", lambda *a, **k: pytest.fail("must not reach systemd"))
     cfg = tmp_path / "lab.toml"
     cfg.write_text("[server]\n")

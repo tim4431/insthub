@@ -307,15 +307,17 @@ open live plots, see who is watching it, or pause it while you use it by hand.
 - **Devices**: every instrument as a tile, with whether it is connected (and
   if not, why) and a live preview of its trace, image or reading.
 - **Servers**: start, stop and restart them, read their logs, choose whether
-  each starts at login, edit their config, and see which programs are
-  connected and which servers run older code than their folders hold.
+  each starts at login or with the window, edit their config, and see which
+  programs are connected and which servers run older code than their folders
+  hold.
 - **Recipes**: your saved snippets, each with **Run**, **Stop** and its code,
   which you edit in place with your devices' commands offered as you type.
 - **Add**: set up a new server by picking drivers, keep one running in the
   background, or add the devices of another computer.
 
 The window is an ordinary client: it never waits for an instrument, and
-opening or closing it changes nothing for your servers. Closed, it keeps
+closing it leaves your servers running. Opening it starts those you chose to
+start with it. Closed, it keeps
 watching from the tray and tells you when something breaks. More in
 [the guide](docs/guide.md#the-manager-window).
 
@@ -382,13 +384,13 @@ does this setup with a click. See [AI agents](docs/agents.md).
 
 ## Status
 
-- 749 tests cover calls, streams, device lifecycle, finding servers,
+- 757 tests cover calls, streams, device lifecycle, finding servers,
   reconnecting, mixed insthub versions, the command line, config files,
   services, extensions, recipes, the GUIs, the agent interface, and how
   little `import insthub` loads. Run them with `python -m pytest tests`
   (about two minutes).
 - Developed and tested on Linux with Python 3.11, 3.12 and 3.14. Written to
-  run on Windows, but never run there.
+  run on Windows and macOS, but never run there.
 - Not included: passwords or encryption for network connections, clients for
   languages other than Python, a way to reserve a device for a sequence of
   calls, and a way to cancel a command that an instrument is already carrying

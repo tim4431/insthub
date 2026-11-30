@@ -253,6 +253,22 @@ def test_any_client_may_stop_a_server_and_its_instruments_are_closed_once_it_has
     assert f"server 't' stops: asked by {insthub.client.program_label()} (" in caplog.text  # (in its log: who)
 
 
+@pytest.mark.parametrize("kind", ["inproc", "ipc", "tcp"])
+def test_stop_says_when_a_server_has_not_stopped_in_time(kind):
+    """A device that takes longer to close its instrument than `timeout`: stop() raises once that has passed."""
+    class Slow(insthub.Device):
+        def close(self):
+            time.sleep(1.0)
+
+    with insthub.Server("t", [Slow("slow")], tcp=0) as server:
+        address = {"inproc": "inproc://t", "ipc": server.addresses[0], "tcp": server.addresses[1]}[kind]
+        client = insthub.connect(address)
+        began = time.monotonic()
+        with pytest.raises(insthub.BusError, match=r"t has not stopped within 0.2 s"):
+            client.stop(timeout=0.2)
+        assert time.monotonic() - began < 0.8                # not once the device is done
+
+
 def test_the_reply_to_stop_is_written_before_the_connection_closes(monkeypatch):
     send_all = wire.send_all
     monkeypatch.setattr(wire, "CAN_TRY_SEND", False)    # every reply waits for the writer thread, as on Windows

@@ -158,15 +158,23 @@ def qt_app():
 
 
 @pytest.fixture
-def qt_settings(tmp_path):
-    """Qt settings (theme, tray choices) in a temporary folder, not the user's."""
+def qt_settings(tmp_path, monkeypatch):
+    """Qt settings (theme, tray choices) in a temporary folder, not the user's: an .ini file there on
+    every OS (QSettings("insthub", "gui") keeps them in the registry on Windows and in ~/Library on
+    macOS, which no path set moves)."""
     from insthub import qt
 
     settings, paths = qt.QtCore.QSettings, qt.QtCore.QStandardPaths
-    settings.setPath(settings.Format.NativeFormat, settings.Scope.UserScope, str(tmp_path / "settings"))
+    ini, user = settings.Format.IniFormat, settings.Scope.UserScope
+
+    class Kept(settings):
+        def __init__(self, organization, application):
+            super().__init__(ini, user, organization, application)
+
+    settings.setPath(ini, user, str(tmp_path / "settings"))
+    monkeypatch.setattr(qt.QtCore, "QSettings", Kept)
     yield
-    settings.setPath(settings.Format.NativeFormat, settings.Scope.UserScope,
-                     str(paths.writableLocation(paths.StandardLocation.ConfigLocation)))
+    settings.setPath(ini, user, str(paths.writableLocation(paths.StandardLocation.ConfigLocation)))
 
 
 @pytest.fixture
