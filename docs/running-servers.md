@@ -283,7 +283,7 @@ for any other server.
 `insthub stop` stops a server from any computer that can reach it:
 
 ```bash
-insthub stop lab                     # by the server's name, as insthub list shows it, or one of its devices'
+insthub stop lab                     # by the server's name, as insthub list shows it
 insthub -a tcp://labpc:8700 stop     # a server on another computer, by its address
 ```
 

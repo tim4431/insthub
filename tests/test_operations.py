@@ -174,6 +174,9 @@ def test_insthub_logs_follows_a_server_across_a_restart(spawned, monkeypatch, ca
 
 def test_insthub_stop_stops_a_server_here_or_on_another_computer(spawned, far, capsys):
     spawned.start()
+    code, _, err = run(capsys, "stop", "scope")                        # a device's name: its server hosts more
+    assert code == 1 and "scope is a device of the server child, which hosts" in err
+    assert "insthub stop child" in err and spawned.proc.poll() is None
     code, out, _ = run(capsys, "stop", "child")
     assert code == 0 and out.startswith("child stopped: its devices have closed their instruments")
     assert spawned.proc.wait(10) == 0 and registry.servers() == []     # it ended well, and its entry is gone

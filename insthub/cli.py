@@ -10,8 +10,7 @@
     insthub logs SERVER [-n N] [--level L] [-f]    what a server logged (its last records; -f: follow it),
                                                   from any computer; SERVER may also be one of its devices
     insthub stop SERVER                            stop a server, here or on another computer, and wait until
-                                                  its devices have closed their instruments; SERVER may also
-                                                  be one of its devices
+                                                  its devices have closed their instruments
     insthub info DEVICE                            its commands, properties and streams: units, limits, choices,
                                                   what is dangerous, and whether it is simulated
     insthub call DEVICE COMMAND [ARG ...] [KEY=VALUE ...] [--save FILE]
@@ -329,9 +328,14 @@ def _cmd_stop(args) -> int:
     import insthub
 
     from . import registry
+    from .errors import BusError
 
     client = insthub.connect(_server_address(args))
     hello = client.hello
+    if args.server and not args.address and hello["server"] != args.server:  # a device's name: its server hosts more
+        client.close()
+        raise BusError(f"{args.server} is a device of the server {hello['server']}, which hosts "
+                       f"{', '.join(hello.get('devices', ()))}: to stop them all, insthub stop {hello['server']}")
     here = registry.identity(hello) in {registry.identity(entry) for entry in registry.servers()}
     if not client.supports("stop") and here and os.name == "posix":  # an older insthub, on this computer
         client.close()
@@ -1061,7 +1065,7 @@ def _parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=_cmd_logs)
     s = sub.add_parser("stop", help="stop a server, here or on another computer (its devices close their "
                                     "instruments first)")
-    s.add_argument("server", nargs="?", help="a server's name, or one of its devices' (or -a ADDRESS)")
+    s.add_argument("server", nargs="?", help="a server's name, as insthub list shows it (or -a ADDRESS)")
     s.set_defaults(fn=_cmd_stop)
     s = sub.add_parser("info", help="commands, properties and streams of a device, with units, limits, "
                                     "choices and what is dangerous")
