@@ -309,6 +309,50 @@ line can name the repository instead of the folder:
 insthub @ git+https://github.com/tim4431/insthub
 ```
 
+## A driver package
+
+A driver with a `pyproject.toml` of its own names insthub there. Installing
+the driver then brings insthub too, on any computer, with nothing next to it:
+
+```toml
+[project]
+dependencies = ["insthub @ git+https://github.com/tim4431/insthub", "pyvisa>=1.14"]
+```
+
+insthub is not on PyPI, so the line names its repository, and each install
+takes the newest commit of `main`. In a project that uv manages, `uv add --raw
+"insthub @ git+https://github.com/tim4431/insthub"` writes that line. Without
+`--raw`, uv writes the address into `[tool.uv.sources]`, which pip does not
+read: pip would then look for insthub on PyPI.
+
+To bring a computer up to the newest `main`, install the driver again: uv
+fetches it. pip does not. insthub's version number stays the same from one
+commit to the next, so pip counts it as installed, even with `--upgrade`.
+Make it reinstall:
+
+```bash
+pip install --force-reinstall --no-deps "insthub @ git+https://github.com/tim4431/insthub"
+```
+
+To work on insthub and the driver together, a checkout next to the driver
+takes the repository's place, editable. But one install cannot name two
+addresses for one package: with `-e ../insthub` in the driver's requirements
+file, pip and uv both refuse it. uv takes the checkout as an *override*
+instead. A `setup.sh` in the driver's folder can do that when the checkout is
+there, and install from the repository when it is not:
+
+```bash
+if [ -d ../insthub ]; then    # the checkout next to this folder, editable, in place of the repository
+    uv pip install -p .venv/bin/python -e . --override <(echo "-e $(cd ../insthub && pwd)")
+else
+    uv pip install -p .venv/bin/python -e .
+fi
+```
+
+The override names the checkout by its full path, because uv reads it from a
+pipe. Run the same command again later, not a plain `uv pip install -e .`:
+that one puts the repository's `main` back in place of the checkout.
+
 ## The insthub command for yourself
 
 Using the instruments, as opposed to serving them, needs no driver.

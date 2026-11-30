@@ -79,10 +79,15 @@ where their servers run:
 pip install "insthub @ git+https://github.com/tim4431/insthub"
 ```
 
-That needs only `numpy` and `msgpack`. Then, once, the `insthub` command for
-yourself, in every folder: for the window, the command line and AI agents. The
-extras add Qt for the window and live plots, and Pygments for the colours of
-its code (`gui`), and matplotlib for the plots agents get (`mcp`):
+That needs only `numpy` and `msgpack`. insthub is not on PyPI: pip installs
+it from this repository, the newest commit of `main`. A driver package of your
+own names it the same way in its `pyproject.toml`, so that installing the
+driver brings insthub too ([how](docs/running-servers.md#a-driver-package)).
+
+Then, once, the `insthub` command for yourself, in every folder: for the
+window, the command line and AI agents. The extras add Qt for the window and
+live plots, and Pygments for the colours of its code (`gui`), and matplotlib
+for the plots agents get (`mcp`):
 
 ```bash
 uv tool install "insthub[gui,mcp] @ git+https://github.com/tim4431/insthub"    # or, from a checkout you work on:
@@ -372,14 +377,14 @@ does this setup with a click. See [AI agents](docs/agents.md).
 | [How insthub works](docs/architecture.md) | the pieces, what happens during a call and a stream, how programs find each other, what happens when things break, how the window is built, and why it is built this way |
 | [Adding an instrument](docs/adding-a-device.md) | putting your instrument on the bus step by step: the config file and every key in it, trying it, keeping it running, changing it later, what to do when it does not work |
 | [Using insthub](docs/guide.md) | writing devices, putting existing drivers on the bus, calls, streams, errors, GUIs, the window, extensions, recipes, the command line |
-| [Running servers](docs/running-servers.md) | starting servers, keeping them running in the background, who sets up what, several computers |
+| [Running servers](docs/running-servers.md) | starting servers, keeping them running in the background, who sets up what, a driver package that depends on insthub, several computers |
 | [AI agents](docs/agents.md) | letting Claude Code or another agent use the instruments: setup, the tools, what comes back |
 | [Design](docs/design.md) | the rules every change follows, extensions, recipes, and what we learned from other lab-control projects |
 | [examples/](examples/) | four runnable examples, a file of recipes, and [a reference extension](examples/extension) to start your own from, all on simulated instruments |
 
 ## Status
 
-- 727 tests cover calls, streams, device lifecycle, finding servers,
+- 728 tests cover calls, streams, device lifecycle, finding servers,
   reconnecting, mixed insthub versions, the command line, config files,
   services, extensions, recipes, the GUIs, the agent interface, and how
   little `import insthub` loads. Run them with `python -m pytest tests`

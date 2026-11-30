@@ -41,7 +41,9 @@ variants of it:
   3.11, which insthub needs;
 - without a checkout of insthub at `~/Code/insthub`, install it from its
   repository: `.venv/bin/pip install "insthub @ git+https://github.com/tim4431/insthub"`
-  (in a uv project: `uv add "insthub @ git+https://github.com/tim4431/insthub"`).
+  (in a uv project: `uv add --raw "insthub @ git+https://github.com/tim4431/insthub"`).
+  A driver with a `pyproject.toml` of its own names it there, so that
+  installing the driver brings it ([a driver package](running-servers.md#a-driver-package)).
 
 Once insthub is in the driver's `.venv` (the second line), **Add → New
 server...** in the window does the rest: you pick the driver (or its `.py`
