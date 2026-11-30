@@ -705,8 +705,8 @@ class ServerPage(_Page):
         self.window.restart_server(self.server, ask=True)  # (a service too: one restart at a time)
 
     def _restartable(self, s: Server) -> bool:
-        """Whether saving its config can restart it (a service, or a server this window started)."""
-        return bool(s.service) or (s.origin == "local" and self.window.started_here(s.pid))
+        """Whether saving its config can restart it (a service, or a server the window started)."""
+        return bool(s.service) or self.window.started_here(s)
 
     def show_server(self, s: Server) -> None:
         self.server = s
@@ -748,8 +748,8 @@ class ServerPage(_Page):
                 f"<code>insthub service start {ui.esc(u['name'])}</code>).")
         elif s.origin == "local":
             f.show_row(self.service, ui.muted(
-                "none: started from this window, so it runs until it is stopped (or, with lingering off, you "
-                "log out)" if self.window.started_here(s.pid) else
+                "none: started from the window, so it runs until it is stopped (or, with lingering off, you "
+                "log out)" if self.window.started_here(s) else
                 "none: started by hand, so it stops when its terminal closes"))
             f.show_row(self.command, None)
         else:

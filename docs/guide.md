@@ -666,7 +666,10 @@ removed there, and **Starts at login** switched on or off; its page says how
 often systemd restarted it after a crash. **Stop** stops any other server,
 also one on another computer that answers and whose insthub can be asked: it
 asks the server, which closes its instruments first (see [stopping a
-server](running-servers.md#stopping-a-server)). **Logs** shows what a
+server](running-servers.md#stopping-a-server)). **Restart** does the same
+for a server the window started, then starts it again with the same command
+in the same folder, also after the window was closed and opened again. A
+server started in a terminal is restarted there. **Logs** shows what a
 server logged: a service's journal, the output of a server the window
 started, or, for any other server (one started in a terminal, one on another
 computer), the last lines it keeps itself. **⋯ → Edit lab.toml...** changes its config

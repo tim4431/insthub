@@ -221,7 +221,7 @@ def command_name(argv: list[str]) -> str:
 
 
 def server_log(name: str) -> Path:
-    """Where the output of a server this window started goes (the runtime folder, so it is gone at logout)."""
+    """Where the output of a server the window started goes (the runtime folder, so it is gone at logout)."""
     return registry.runtime_dir() / f"{name}.log"
 
 
@@ -327,10 +327,15 @@ def tail(path: Path, lines: int = 500, start: int = 0) -> str:
 
 def _argv(s: Server) -> tuple[list[str], str | None]:
     """(the command line of a server: that of its service, else that of its process on this
-    computer; the folder that process runs in, if known); ([], None) if neither is known."""
+    computer, as its registry entry says; the folder that process was started in, if known);
+    ([], None) if neither is known.  The entry of an older insthub's server does not say them:
+    then Linux's /proc does."""
     if s.service:
         return service.command_of(s.service), None
     if s.origin == "local" and s.pid and s.pid != os.getpid():
+        entry = s.entry or {}
+        if entry.get("command"):
+            return entry["command"], entry.get("cwd")
         try:
             cwd = os.readlink(f"/proc/{s.pid}/cwd")
         except OSError:

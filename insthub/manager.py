@@ -94,6 +94,7 @@ from .inventory import (
     GOOD,
     PREVIEW_LIMIT,
     Backend,
+    Launched,
     Server,
     clock,
     device_state,
@@ -109,6 +110,7 @@ from .inventory import (
     ui_log,
 )
 from .qt import BINDING, QAction, QtCore, QtGui, QtWidgets, application, deliver, run
+from .server import STARTED_BY
 
 REFRESH_MS = 1000
 HIDDEN_REFRESH_MS = 3000  #: while only the tray icon is watching
@@ -143,6 +145,12 @@ def _qimage(a: np.ndarray) -> QtGui.QImage:
     else:
         image = QtGui.QImage(a.tobytes(), w, h, 3 * w, QtGui.QImage.Format.Format_RGB888)
     return image.copy()  # its own pixels: the bytes above are gone after this
+
+
+def _spawn_server(command: list[str], name: str, cwd: str | Path | None) -> Launched:
+    """Start a server in the background (spawn), its output in its log, marked as started by the window
+    (server.STARTED_BY): its registry entry says so, and a window opened later can restart it too."""
+    return spawn(command, server_log(name), name, cwd, env={**os.environ, STARTED_BY: "window"})
 
 
 def _front(window: QtWidgets.QWidget, activate: bool = True) -> None:
@@ -895,7 +903,7 @@ class Manager(QtWidgets.QMainWindow):
         running, u = s.origin == "local", s.service
         if u and not running:
             item(menu, "start", "Start", lambda: self.service_action(s, "start"))
-        if running and (u or self.started_here(s.pid)):  # a service, or a server this window started
+        if running and (u or self.started_here(s)):  # a service, or a server the window started
             item(menu, "refresh", "Restart", lambda: self.restart_server(s, ask=True))
         if self.update_plan(s):
             item(menu, "up", "Update", lambda: self.update_servers([s]))
@@ -1245,7 +1253,7 @@ class Manager(QtWidgets.QMainWindow):
 
     def log_source(self, s: Server) -> tuple | None:
         """Where a server's log is, as (key, title, load: what reads it, on a worker thread): its
-        service's journal, else the output of a server this window started, else what the server
+        service's journal, else the output of a server the window started, else what the server
         keeps of its own log (the server call "logs": for one started in a terminal, a program that
         hosts its own, one on another computer).  None for a server whose insthub is too old for it."""
         if s.service:
@@ -1275,7 +1283,7 @@ class Manager(QtWidgets.QMainWindow):
     def start_server(self, command: list[str], name: str, cwd: str | Path | None = None) -> None:
         """Start a server in the background (it outlives the window; Stop on its page ends it)."""
         try:
-            proc = spawn(command, server_log(name), name, cwd)
+            proc = _spawn_server(command, name, cwd)
         except OSError as e:
             QtWidgets.QMessageBox.warning(self, "insthub", f"Cannot start {name}.\n\n{e}")
             return
@@ -1284,14 +1292,14 @@ class Manager(QtWidgets.QMainWindow):
         QtCore.QTimer.singleShot(STARTED_MS, self.refresh)
 
     def restart_server(self, s: Server, after: str = "", ask: bool = False, name: str | None = None) -> None:
-        """Start a server again, to use a changed config: its service, or one this window started.
-        `ask`: confirm first (a click on Restart; not after Save, which asked already)."""
+        """Start a server again, to use a changed config: its service, or one the window started (this
+        one, or an earlier one: started_here).  `ask`: confirm first (a click on Restart; not after
+        Save, which asked already)."""
         done = f"{after}; " if after else ""
         if s.key in self.restarting:
             self.say(f"{s.name} is restarting", 4000)
             return
-        proc = next((p for p in self._spawned if p.pid == s.pid and p.running), None)
-        if not s.service and proc is None:
+        if not (s.service or self.started_here(s)):
             self.say(f"{done}restart {s.name} where you started it, to use the changes", 8000)
             return
         if ask and not self.confirm(f"Restart {s.name}?", f"Restart {s.name}?\n\nPrograms using it get an error "
@@ -1313,17 +1321,22 @@ class Manager(QtWidgets.QMainWindow):
             self.act(f"{'Restarting' if what == 'restart' else 'Starting'} {service.PREFIX}{name}", run,
                      f"{done}{service.PREFIX}{name} {what}ed", after=lambda: over() if failed else None)
             return
-        command, name, cwd = list(proc.process.args), name or s.name, proc.cwd
-        asked = s.supports("stop")
-        proc.quiet = True  # (its end is not news)
+        proc = next((p for p in self._spawned if p.pid == s.pid and p.running), None)
+        if proc is not None:
+            command, cwd = list(proc.process.args), proc.cwd
+            proc.quiet = True  # (its end is not news)
+        else:  # an earlier window started it: as its registry entry says
+            command, cwd = s.entry["command"], s.entry["cwd"]
+        name, asked = name or s.name, s.supports("stop")
 
         def stop_and_start():  # all on the worker: if the window is quit meanwhile, the server still starts
             if asked:
                 self.backend.stop(s)  # it closes its instruments, then ends
             else:  # its Python holds an older insthub: SIGTERM (which on Windows ends it at once)
-                proc.process.terminate()
-            proc.process.wait(30)
-            return spawn(command, server_log(name), name, cwd)
+                proc.process.terminate()  # (an older insthub writes no mark: only this window can have started it)
+            if proc is not None:  # (this window's child; one an earlier window started cannot be waited for)
+                proc.process.wait(30)
+            return _spawn_server(command, name, cwd)
 
         def started(new):
             self._spawned.append(new)
@@ -1357,17 +1370,17 @@ class Manager(QtWidgets.QMainWindow):
     def update_plan(self, s: Server) -> list[str]:
         """What Update does for a server, as steps of service.plan: for a service, what that rule says
         (its unit written anew when it is stale; a restart when it runs and its unit or its code
-        changed); for a server this window started that runs older code, a restart; else nothing (a
-        server started in a terminal is restarted there)."""
+        changed); for a server the window started (started_here) that runs older code, a restart; else
+        nothing (a server started in a terminal is restarted there)."""
         if s.service:
             return service.plan(s.service, s.outdated)
-        return ["restart"] if s.outdated and s.origin == "local" and self.started_here(s.pid) else []
+        return ["restart"] if s.outdated and self.started_here(s) else []
 
     def update_servers(self, servers: list[Server]) -> None:
         """Update on a server's page or card, and Update all on the Servers page: after one question
         that lists what each server gets (what restarts, and what is old about a unit written anew), a
         service is brought up to date by service.update on a worker (which looks again and decides by
-        the same rule), and a server this window started is restarted as Restart does."""
+        the same rule), and a server the window started is restarted as Restart does."""
         plans = [(s, steps) for s in servers if (steps := self.update_plan(s)) and s.key not in self.restarting]
         if not plans:
             return
@@ -1496,9 +1509,12 @@ class Manager(QtWidgets.QMainWindow):
             window.go_to(line)
         return window
 
-    def started_here(self, pid: int | None) -> bool:
-        """Whether this window started that process (and it still runs)."""
-        return pid is not None and any(p.pid == pid and p.running for p in self._spawned)
+    def started_here(self, s: Server) -> bool:
+        """Whether the window started that server, so that it can start it again: this window (and it
+        still runs), or an earlier one, as the server's registry entry says, with its command line."""
+        entry = s.entry or {}
+        return (s.pid is not None and any(p.pid == s.pid and p.running for p in self._spawned)) or \
+            (entry.get("started_by") == "window" and bool(entry.get("command")))
 
     def start_simulator(self) -> None:
         self.start_server([sys.executable, "-m", "insthub", "sim"], "sim")

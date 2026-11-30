@@ -2283,7 +2283,7 @@ def test_the_window_says_which_server_runs_older_code(window, monkeypatch, tmp_p
         assert "Restart it where you started it to load the new code." in page.code.text()   # (started by hand)
         view = pages.server_view(s)
         assert view.badge == pages.OUTDATED and why in view.tip
-        monkeypatch.setattr(window, "started_here", lambda pid: True)        # one the window can restart
+        monkeypatch.setattr(window, "started_here", lambda s: True)          # one the window can restart
         restarted = []
         monkeypatch.setattr(window, "restart_server", lambda s, ask=False, **_: restarted.append((s.name, ask)))
         assert spin(5, lambda: "<a href='restart'>Restart</a> loads the new code." in page.code.text())
@@ -2476,10 +2476,12 @@ def test_restart_of_a_server_started_here_asks_runs_once_and_comes_back(window, 
 
     spawned = []
     log = inventory.server_log("x")
-    monkeypatch.setattr(manager, "spawn", lambda *a: spawned.append(a) or inventory.Launched(Proc(4343), log, "x"))
+    monkeypatch.setattr(manager, "spawn", lambda *a, **k: spawned.append(a) or
+                        inventory.Launched(Proc(4343), log, "x"))
     window._spawned.append(inventory.Launched(Proc(4242), log, "x"))
     s = type("S", (), {"service": None, "pid": 4242, "name": "x", "key": "local:x", "origin": "local",
-                       "address": None, "supports": lambda self, feature: False})()   # (an older insthub: SIGTERM)
+                       "entry": None, "address": None,
+                       "supports": lambda self, feature: False})()             # (an older insthub: SIGTERM)
     answers = [False, True, True]
     monkeypatch.setattr(window, "confirm", lambda *a: answers.pop(0))
     window.restart_server(s, ask=True)                                     # Cancel: nothing happens
@@ -2498,6 +2500,65 @@ def test_restart_of_a_server_started_here_asks_runs_once_and_comes_back(window, 
     monkeypatch.setattr(window, "servers", {"local:x": type("S", (), {**vars(type(s)), "pid": 4343})()})
     window.render()                                                        # ... comes back once it is up
     assert opened == [("local:x", False)] and not window.restarting and window._follow is None  # (not asking)
+
+
+def test_a_server_an_earlier_window_started_is_restarted_by_a_later_one(window, monkeypatch, tmp_path):
+    """Its registry entry says that the window started it, and how. The window's own list is empty, as after
+    it was closed and opened again, yet it offers Restart in its card's menu and on its page, and Update once
+    it runs older code. Restart stops it (it closes its instruments, then ends) and
+    starts the same command in the same folder, marked again."""
+    (tmp_path / "lab.toml").write_text('[devices.echo]\ndriver = "insthub.sim:Loopback"\n')
+    command = [sys.executable, "-m", "insthub", "serve", "lab.toml"]       # (a path from its folder)
+    window.start_server(command, "lab", tmp_path)
+    earlier, = window._spawned
+    window._spawned.clear()                                                # as in a window opened later
+    try:
+        assert spin(15, lambda: word(window, "server", "local:lab") == "running")
+        s = window.servers["local:lab"]
+        assert window._spawned == [] and window.started_here(s)
+        shown = []
+        monkeypatch.setattr(qt.QtWidgets.QMenu, "exec", lambda self, *a: shown.extend(a.text() for a in self.actions()))
+        window.server_menu("local:lab", None)
+        assert "Restart" in shown and "Edit lab.toml..." in shown
+        outdated = dataclasses.replace(s, probe={**s.probe, "outdated": ["lab.py changed since it started"]})
+        assert window.update_plan(outdated) == ["restart"]
+        window.open_server("local:lab")
+        page = window.server_page
+        assert not page.restart.isHidden() and "started from the window" in page.service.text()
+        monkeypatch.setattr(window, "confirm", lambda *a: True)
+        first = s.pid
+        page.restart.click()
+        assert earlier.process.wait(15) == 0                               # asked to stop, and it ended well
+        assert "server 'lab' stops: asked by " in inventory.server_log("lab").read_text()
+        assert spin(20, lambda: (n := window.servers.get("local:lab")) is not None
+                    and n.pid not in (None, first) and word(window, "server", "local:lab") == "running")
+        again = window.servers["local:lab"].entry
+        assert (again["command"], again["cwd"], again["started_by"]) == (command, str(tmp_path), "window")
+    finally:
+        for proc in [earlier, *window._spawned]:
+            proc.process.terminate()
+            proc.process.wait(10)
+
+
+def test_a_server_started_by_hand_is_not_restarted_from_the_window(window, spawned, monkeypatch):
+    """Its registry entry says how it was started, but not that the window started it: no Restart and no
+    Update, and the window says to restart it where it was started (it never takes a terminal's server
+    away)."""
+    spawned.start()
+    assert spin(10, lambda: word(window, "server", "local:child") == "running")
+    s = window.servers["local:child"]
+    assert s.entry["command"] and not window.started_here(s)
+    shown = []
+    monkeypatch.setattr(qt.QtWidgets.QMenu, "exec", lambda self, *a: shown.extend(a.text() for a in self.actions()))
+    window.server_menu("local:child", None)
+    window.open_server("local:child")
+    assert "Restart" not in shown and window.server_page.restart.isHidden()
+    assert window.update_plan(dataclasses.replace(s, probe={**s.probe, "outdated": ["sim.py changed"]})) == []
+    said = []
+    monkeypatch.setattr(window, "say", lambda text, ms=5000: said.append(text))
+    window.restart_server(s, ask=True)
+    assert said == ["restart child where you started it, to use the changes"]
+    assert not spin(0.5, lambda: spawned.proc.poll() is not None)          # it runs on
 
 
 def test_a_refused_start_at_login_change_shows_the_real_state_at_once(monkeypatch):
@@ -2906,7 +2967,7 @@ def test_editing_restarts_the_server_that_reads_the_config(window, tmp_path, mon
     try:
         assert spin(15, lambda: word(window, "device", "local:edited", "scope") == "connected")
         s = window.servers["local:edited"]
-        assert window.started_here(s.pid) and inventory.server_file(s) == path
+        assert window.started_here(s) and inventory.server_file(s) == path
         opened = []
         monkeypatch.setattr(forms.ServerDialog, "exec", lambda self: opened.append(self))
         window.edit_config("local:edited", "scope")                         # what "Edit in its config..." does
@@ -2922,6 +2983,7 @@ def test_editing_restarts_the_server_that_reads_the_config(window, tmp_path, mon
         assert "points = 64" in path.read_text()
         assert insthub.device("scope").get_waveform().volts.shape == (64,)   # the new config is in effect
         assert "server 'edited' stops: asked by " in inventory.server_log("edited").read_text()  # (not SIGTERM)
+        assert window.servers["local:edited"].entry["started_by"] == "window"   # (a later window restarts it too)
     finally:
         for proc in window._spawned:
             proc.process.terminate()
@@ -3435,7 +3497,7 @@ def test_update_restarts_a_server_the_window_started(window, monkeypatch, tmp_pa
         os.utime(tmp_path / "upddev.py", ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
         assert spin(5, lambda: "Restart it where you started it to load the new code." in page.code.text())
         assert page.update_button.isHidden() and window.update_plan(s) == []
-        monkeypatch.setattr(window, "started_here", lambda pid: True)
+        monkeypatch.setattr(window, "started_here", lambda s: True)
         assert spin(3, lambda: not page.update_button.isHidden()) and window.update_plan(s) == ["restart"]
         restarted, asked = [], []
         monkeypatch.setattr(window, "restart_server", lambda s, ask=False, **_: restarted.append((s.name, ask)))

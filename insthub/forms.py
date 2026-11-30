@@ -676,7 +676,7 @@ class ServerDialog(QtWidgets.QDialog):
         if s is not None and s.service:
             then.addItem("Restart the service, to use it" if running else "Start the service, to use it",
                          self.RESTART)
-        elif running and window.started_here(s.pid):
+        elif running and window.started_here(s):
             then.addItem("Restart the server, to use it", self.RESTART)
         then.addItem("Only save the file", self.SAVE)
 

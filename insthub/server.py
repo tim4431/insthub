@@ -52,6 +52,19 @@ _UNIX_SOCKETS = hasattr(socket, "AF_UNIX") and os.name != "nt"
 FEATURES = frozenset({"pause", "meta", "dangerous", "logs", "stop"})
 LOG_RECORDS = 1000  #: how many of its last log records a server's process keeps (keep_logs)
 
+#: The environment variable that the manager window sets to "window" for a server it starts: the
+#: server's registry entry then says "started_by": "window", and a window opened later can start
+#: it again (Restart).
+STARTED_BY = "INSTHUB_STARTED_BY"
+# Taken out of the environment as insthub is first imported, before any driver is loaded, so that it
+# says how this process was started: a program this one starts (a driver's helper, another `insthub
+# serve` that a script runs) does not inherit it.
+_STARTER = os.environ.pop(STARTED_BY, None)
+try:  # the folder this process was started in (its entry's "cwd"), before a driver can change it
+    _STARTED_IN = os.getcwd()
+except OSError:  # (the folder was deleted)
+    _STARTED_IN = None
+
 _local_lock = threading.Lock()
 _local_servers: dict[str, Server] = {}
 _started: weakref.WeakSet = weakref.WeakSet()
@@ -672,11 +685,18 @@ class Server:
         """What its registry file says: its hello, and what only this user's programs on this
         computer need, so what the hello never carries: the Python it runs in, for each device
         the folders of its code, from which its extension is found (see
-        docs/design.md#how-a-device-finds-its-extension), and the files of the code it runs,
+        docs/design.md#how-a-device-finds-its-extension), the files of the code it runs,
         from which they tell that it runs older code than the disk holds (_code; left out if
-        they cannot be listed: a notice is never a reason not to start or not to be found)."""
+        they cannot be listed: a notice is never a reason not to start or not to be found),
+        and how its process was started: its command line and the folder it was started in
+        (from which the window tells which file it runs), and "window" as "started_by" if the
+        manager window started it (STARTED_BY), so that a window opened later can start it again."""
         folders = {name: dev._insthub_folders() for name, dev in list(self._devices.items())}
-        entry = {**self._hello(), "python": sys.executable, "folders": folders}
+        # (its Python by full path: sys.orig_argv[0] may be a name found on a PATH, or on Windows the
+        # base Python to which a virtualenv's python.exe hands over)
+        command = [sys.executable, *sys.orig_argv[1:]]
+        entry = {**self._hello(), "python": sys.executable, "folders": folders, "command": command,
+                 "cwd": _STARTED_IN, "started_by": _STARTER}
         try:
             entry["code"] = _code(folder for listed in folders.values() for folder in listed)
         except Exception:  # noqa: BLE001

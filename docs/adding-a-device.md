@@ -374,9 +374,9 @@ The server reads its config file only when it starts. To change a setting:
   its tiles). It is the form of New
   server, filled in from the file. Only what you change is written into it;
   its comments and everything else stay as they are. **Save and restart**
-  restarts the server, if it is a service or was started from this window
-  (while the window stays open), so that it uses the change; the window then
-  shows its page again once it runs.
+  restarts the server, if it is a service or was started from the window
+  (also by a window since closed), so that it uses the change; the window
+  then shows its page again once it runs.
 - **Another instrument in the same server:** on the server's page, the
   **Add a device** tile after its devices (or **⋯ → Add a device...**, or
   **Add → Add a device to a server...**). It opens the same form with a new

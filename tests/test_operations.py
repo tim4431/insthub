@@ -1,5 +1,6 @@
-"""Operations: a server's log read from elsewhere, a server stopped from elsewhere, every device's
-state at once, servers on other computers found from devices.toml, and connecting with a time limit."""
+"""Operations: a server's log read from elsewhere, a server stopped from elsewhere, the file a server here
+runs, every device's state at once, servers on other computers found from devices.toml, and connecting with a
+time limit."""
 import json
 import logging
 import os
@@ -250,6 +251,29 @@ def test_the_window_waits_for_the_instruments_of_a_server_it_stops_though_a_scan
         assert shutter.closed
         scan.join()
     backend.close()
+
+
+def test_the_window_knows_the_file_a_server_here_runs_from_its_registry_entry(tmp_path, monkeypatch):
+    """Its config, named from the folder it was started in: on every system, not only where /proc says what a
+    process runs and where (Linux); from /proc for a server of an older insthub, whose entry does not say it."""
+    cfg = tmp_path / "lab.toml"
+    cfg.write_text('[devices.echo]\ndriver = "insthub.sim:Loopback"\n')
+    proc = subprocess.Popen([sys.executable, "-m", "insthub", "serve", cfg.name], cwd=tmp_path,
+                            env=os.environ.copy(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        assert wait_for(lambda: registry.servers())
+        (entry,) = registry.servers()
+    finally:
+        proc.terminate()
+        proc.wait(10)
+    monkeypatch.setattr(inventory, "_cmdline", lambda pid: [])               # no /proc here (Windows, macOS)
+    monkeypatch.setattr(os, "readlink", lambda path: (_ for _ in ()).throw(OSError(f"cannot read {path}")))
+    s = inventory.Server("local:lab", "lab", "local", entry["addresses"], pid=entry["pid"], entry=entry)
+    assert inventory.server_file(s) == inventory.toml_config(s) == cfg
+    s.entry = {key: value for key, value in entry.items() if key not in ("command", "cwd", "started_by")}
+    assert inventory.server_file(s) is None                                  # an older insthub's: unknown ...
+    monkeypatch.setattr(inventory, "_cmdline", lambda pid: [sys.executable, "-m", "insthub", "serve", str(cfg)])
+    assert inventory.server_file(s) == cfg                                   # ... unless /proc says it
 
 
 def test_an_exception_of_the_main_thread_is_logged_unless_the_program_has_its_own_hook(tmp_path):

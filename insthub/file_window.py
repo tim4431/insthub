@@ -357,7 +357,7 @@ class FileEditor(QtWidgets.QDialog):
                       f"{', '.join(dict.fromkeys(s.name for s in running))} could not start from it", error=True)
             return
         for s in running:
-            if not (s.service or self.window.started_here(s.pid)):
+            if not (s.service or self.window.started_here(s)):
                 self._say(f"Saved {name}; restart {s.name} where you started it, to use it")
             elif self.window.confirm(f"Restart {s.name}?", f"Saved {name}. Restart {s.name} now, to use it?\n\n"
                                      "Programs using it get an error for calls under way, then reconnect by "

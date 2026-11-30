@@ -1,11 +1,11 @@
 """Finding servers by name, without a broker.
 
 Every running server writes `<runtime dir>/<server>.json` (its pid, addresses
-and device names; also its Python and the folders of its devices' code, which
-only programs on this computer need, so they are never sent over the network)
-and listens on `<runtime dir>/<server>.sock`.  A client looks a device up by
-scanning those files.  The directory is private to the user (mode 0700), which
-is also what protects the Unix sockets.
+and device names; also its Python, the folders of its devices' code and how its
+process was started, which only programs on this computer need, so they are
+never sent over the network) and listens on `<runtime dir>/<server>.sock`.  A
+client looks a device up by scanning those files.  The directory is private to
+the user (mode 0700), which is also what protects the Unix sockets.
 
 Devices on other machines are listed by hand in a small TOML file
 (`$INSTHUB_DEVICES`, default `~/.config/insthub/devices.toml`, or in

@@ -118,6 +118,17 @@ Nothing here needs administrator rights. Two details:
 This needs Linux with systemd. On other systems, start servers with the
 system's own autostart mechanism.
 
+**Servers the window starts** run in the background without a service, on
+any system: **New server...** starts one when you choose to start it now, and
+so does **Simulated instruments**. Such a server runs until it is stopped,
+also after the window quits, but it does not start at login or restart after
+a crash. Its `.json` file in the runtime folder says that the window started
+it, with its command line and the folder it was started in. So **Restart**,
+**Update** and **Save and restart** work for it also after the window was
+closed and opened again. A server started in a terminal gets none of them:
+restart it there. A server of an older insthub does not say how it was
+started: only the window that started it restarts it.
+
 **Servers with a window** are different. A program that shows a GUI belongs to
 your desktop session, so start it from a launcher or the desktop's autostart,
 not as a service.
@@ -543,3 +554,8 @@ an older insthub cannot be asked, and on Windows SIGTERM ends a program at
 once, so only **Restart** sends it. A server the window starts has no
 console window of its own, and Ctrl-C in the terminal of the window does not
 reach it.
+
+As on Linux, the window reads which config a server here runs, and the folder
+it was started in, from the server's `.json` file. So it offers **Edit
+lab.toml...** for a server here that runs a config, and **Restart** for one
+it started, also after the window was closed and opened again.
