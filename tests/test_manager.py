@@ -1852,6 +1852,40 @@ def test_tray_icon_is_a_status_light():
     assert pixel(None, 25, 25).lightness() > 200                         # no light: an ordinary node
 
 
+def test_the_tray_menu_changes_its_items_and_never_makes_them_anew(tray_window, monkeypatch):
+    """GNOME's tray extension keeps a copy of the tray menu, and its click names an item by the number
+    Qt gave it.  The menu was made anew as a server changed, its items numbered anew, and a click in a
+    copy not yet updated named an item gone: Quit did nothing.  Its items stay, changed or hidden."""
+    window, tray = tray_window, tray_window.tray
+    shown = []
+    monkeypatch.setattr(window, "bring_up", lambda select=None: shown.append(select))
+    made = tray.menu.actions()
+    quit_item = made[-1]
+
+    def listed():
+        return [a.text() for a in tray.menu.actions() if a.isVisible() and not a.isSeparator()]
+
+    def stayed():
+        return all(any(a is b for b in tray.menu.actions()) for a in made)
+
+    tray._show((("local:a", "a", "good", "running", 1), ("local:b", "b", "bad", "not answering", None)),
+               ["Claude Code on a"])
+    assert listed()[:4] == ["Show insthub", "a: running · 1 device", "b: not answering", "Claude Code on a"]
+    assert stayed() and tray.menu.actions()[-1] is quit_item
+    tray._show((("local:a", "a", "good", "running", 2),), [])
+    assert listed()[:3] == ["Show insthub", "a: running · 2 devices", "Notify me when something breaks"]
+    assert stayed() and tray.menu.actions()[-1] is quit_item
+    tray._servers[1].trigger()                                           # b, in a copy older than its going
+    tray._servers[0].trigger()
+    assert shown == [None, ("server", "local:a")]
+    tray._show((), [])
+    assert listed()[:2] == ["Show insthub", "No server is running"]
+
+    window.settings.setValue("notify", False)                            # on the Settings page
+    tray.refresh([], [], [])
+    assert not tray._notify.isChecked() and window.settings.value("notify", type=bool) is False
+
+
 class Agent:
     """`insthub mcp` started the way an agent starts it, asked to list the devices."""
 

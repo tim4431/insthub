@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from . import launcher
 from . import widgets as ui
 from .inventory import IDLE, Server, server_state
-from .qt import QtCore, QtGui, QtWidgets
+from .qt import QAction, QtCore, QtGui, QtWidgets
 
 if TYPE_CHECKING:
     from .manager import Manager
@@ -141,6 +141,25 @@ def _tray_icon(status: str | None) -> QtGui.QIcon:
     return icon
 
 
+_LISTED = 12  # the servers the tray menu lists, at most (the window lists them all)
+
+
+def _item(action: QAction, text: str | None, icon: QtGui.QIcon | None = None) -> None:
+    """Show an item of the tray menu with `text` (and `icon`), or hide it (None), kept for later."""
+    action.setText(text or "")
+    if icon is not None:
+        action.setIcon(icon)
+    action.setVisible(text is not None)
+
+
+def _tick(action: QAction, on: bool) -> None:
+    """Tick a toggle of the tray menu as its setting is (the Settings page changes it too), without it
+    acting as a click."""
+    blocked = action.blockSignals(True)
+    action.setChecked(on)
+    action.blockSignals(blocked)
+
+
 class _Tray(QtWidgets.QSystemTrayIcon):
     """The icon in the top bar: how things are at a glance, a menu, and a
     notification when something that worked breaks."""
@@ -155,6 +174,7 @@ class _Tray(QtWidgets.QSystemTrayIcon):
         self._rows: tuple | None = None
         self._clicked: tuple | None = None  # what the last notification was about
         self.menu = QtWidgets.QMenu()
+        self._build()
         self.setContextMenu(self.menu)
         self.setIcon(self._icons[None])
         self.setToolTip("insthub")
@@ -188,35 +208,63 @@ class _Tray(QtWidgets.QSystemTrayIcon):
         self.setToolTip(tip + "".join(f"\n{line}" for line in (*problems[:6], *agents)))
         rows = tuple((s.key, s.name, *server_state(s)[:2], len(s.probe["devices"]) if s.probe else None)
                      for s in servers)
-        if (rows, agents) != self._rows:  # rebuild only on a change: the menu may be open
+        if (rows, agents) != self._rows:  # only on a change: each change is sent to the desktop
             self._rows = rows, agents
-            self._build(rows, agents)
+            self._show(rows, agents)
+        _tick(self._notify, self.notify)
+        if self._login is not None:
+            _tick(self._login, launcher.autostart())
 
-    def _build(self, rows: tuple, agents: list[str]) -> None:
+    def _build(self) -> None:
+        """The menu, made once: _show() changes its items in place, and none is made anew.  GNOME's tray
+        extension keeps a copy of the menu, and its click names an item by the number Qt gave it.  A menu
+        made anew numbers its items anew, so a click in a copy the extension had not yet updated named an
+        item gone, and did nothing: Quit too."""
         menu = self.menu
-        menu.clear()
         menu.addAction("Show insthub").triggered.connect(lambda: self.window.bring_up())
         menu.addSeparator()
-        for key, name, status, word, devices in rows[:12]:
-            count = f" · {devices} device{'s' * (devices != 1)}" if devices is not None else ""
-            action = menu.addAction(_dot(status), f"{name}: {word}{count}")
-            action.triggered.connect(lambda _=False, key=key: self.window.bring_up(("server", key)))
-        if not rows:
-            menu.addAction("No server is running").setEnabled(False)
-        for agent in agents:
-            menu.addAction(agent).triggered.connect(lambda: (self.window.bring_up(), self.window.show_page("agents")))
-        menu.addSeparator()
-        notify = menu.addAction("Notify me when something breaks")
-        notify.setCheckable(True)
-        notify.setChecked(self.notify)
-        notify.toggled.connect(lambda on: (self.settings.setValue("notify", on), _hand_back_token()))
+        self._keys: list[str] = []  # the servers listed, one per item of _servers
+        self._servers = [menu.addAction("") for _ in range(_LISTED)]
+        for i, action in enumerate(self._servers):
+            action.triggered.connect(lambda _=False, i=i: self._open_server(i))
+        self._none = menu.addAction("No server is running")
+        self._none.setEnabled(False)
+        self._agents: list[QAction] = []  # one per agent connected; more are made as more connect
+        self._after_agents = menu.addSeparator()
+        self._notify = menu.addAction("Notify me when something breaks")
+        self._notify.setCheckable(True)
+        self._notify.toggled.connect(lambda on: (self.settings.setValue("notify", on), _hand_back_token()))
+        self._login = None
         if sys.platform.startswith("linux"):
-            login = menu.addAction("Start at login, in the tray")
-            login.setCheckable(True)
-            login.setChecked(launcher.autostart())
-            login.toggled.connect(lambda on: (launcher.set_autostart(on), _hand_back_token()))
+            self._login = menu.addAction("Start at login, in the tray")
+            self._login.setCheckable(True)
+            self._login.toggled.connect(lambda on: (launcher.set_autostart(on), _hand_back_token()))
         menu.addSeparator()
         menu.addAction("Quit (servers keep running)").triggered.connect(lambda: self.window.quit())
+
+    def _show(self, rows: tuple, agents: list[str]) -> None:
+        """List `rows` (a server each) and `agents` in the menu, in the items _build() made."""
+        self._keys = [row[0] for row in rows[:_LISTED]]
+        for i, action in enumerate(self._servers):
+            if i >= len(self._keys):
+                _item(action, None)
+                continue
+            _, name, status, word, devices = rows[i]
+            count = f" · {devices} device{'s' * (devices != 1)}" if devices is not None else ""
+            _item(action, f"{name}: {word}{count}", _dot(status))
+        self._none.setVisible(not rows)
+        while len(self._agents) < len(agents):
+            action = QAction(self.menu)
+            action.triggered.connect(lambda: (self.window.bring_up(), self.window.show_page("agents")))
+            self.menu.insertAction(self._after_agents, action)
+            self._agents.append(action)
+        for i, action in enumerate(self._agents):
+            _item(action, agents[i] if i < len(agents) else None)
+
+    def _open_server(self, i: int) -> None:
+        """The window, showing the server of the menu's `i`th row (a click in a copy of the menu
+        older than the last change may name a row no longer listed: then only the window)."""
+        self.window.bring_up(("server", self._keys[i]) if i < len(self._keys) else None)
 
     def alert(self, headline: str, sentence: str, select: tuple | None) -> None:
         if self.notify:
