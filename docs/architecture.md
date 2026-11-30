@@ -430,7 +430,7 @@ sequenceDiagram
     participant W as worker threads<br/>inventory.Backend
     participant S as servers
     G->>W: scan(), every second
-    W->>W: the registry folder, devices.toml, systemd services
+    W->>W: the registry folder, devices.toml, systemd services, autostart.toml
     W-->>G: the servers found
     par for each server
         G->>W: probe()
@@ -504,6 +504,12 @@ sequenceDiagram
   its environment when it imports insthub, so the programs it starts in turn
   do not inherit it. A window opened later reads `command` and `cwd` there,
   and restarts the server the same way.
+- **When the window opens**, after its first scan, it starts the servers
+  that `autostart.toml` lists, the same way, in the folder of each one's
+  file. It skips one that runs already and one whose name a service has.
+  Each scan reads the file again, for the **Starts with this window** switch
+  on their pages. The switch writes the file on a worker thread, and a scan
+  that began before the write does not undo what the switch shows.
 - **Stop** and **Restart** ask a server to stop over its connection (the
   server call `stop`, through `Backend.stop`). The server replies, its
   devices close their instruments, and then it closes its connections. The

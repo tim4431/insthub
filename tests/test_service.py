@@ -101,6 +101,17 @@ def test_units_come_from_one_systemctl_call(tmp_path, monkeypatch, capsys):
     assert systemd.calls[-2:] == [("reset-failed", "insthub-lab.service"), ("restart", "insthub-lab.service")]
 
 
+def test_without_systemd_there_are_no_services_at_all(tmp_path, monkeypatch, capsys):
+    """As on Windows and macOS, where no unit is installed either: not an empty list, which would offer
+    services (the window), but what to do instead."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    with pytest.raises(insthub.BusError, match="needs systemd user services.*Starts with this window"):
+        service.units()
+    assert cli.main(["service", "list"]) != 0
+    assert "Starts with this window" in capsys.readouterr().err
+
+
 @pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="needs systemd")
 def test_systemd_accepts_the_unit(tmp_path):
     cfg = tmp_path / "lab.toml"

@@ -23,11 +23,13 @@ pytest.register_assert_rewrite("qt_helpers")
 def _isolated_bus(tmp_path_factory, monkeypatch):
     """Each test gets its own runtime directory: no interference with real servers.  Of the
     extensions, only insthub's own: not those this computer's user, services and servers have.
-    Your recipes: a folder of the test's own, which does not exist until a test writes in it."""
+    Your recipes folder and your autostart.toml (the servers the window starts when it opens): the
+    test's own, which do not exist until a test writes them."""
     path = tmp_path_factory.mktemp("bus")
     monkeypatch.setenv("INSTHUB_DIR", str(path))
     monkeypatch.setenv("INSTHUB_DEVICES", str(path / "devices.toml"))
     monkeypatch.setenv("INSTHUB_EXTENSIONS", "none")
+    monkeypatch.setenv("INSTHUB_AUTOSTART", str(path / "autostart.toml"))
     monkeypatch.setenv("INSTHUB_RECIPES", str(path / "recipes"))
     insthub.registry._remote_seen[0] = float("-inf")  # what servers on other computers said: asked again
     yield

@@ -1,9 +1,11 @@
 """The manager window (`insthub gui`) and its launcher, run without a display."""
+import contextlib
 import dataclasses
 import json
 import logging
 import math
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -50,9 +52,13 @@ pytestmark = pytest.mark.usefixtures("qt_settings", "no_real_services")
 @pytest.fixture
 def tray_window(monkeypatch, tmp_path):
     """The window with its tray icon, so that closing it only hides it, ended (_shutdown) after the
-    test; its file to start at login in a folder of the test's own.  What the tray would tell is
-    kept in `window.told` instead, a (title, text) each."""
+    test; what starts it at login in a folder of the test's own (on Windows, a registry of its own).
+    What the tray would tell is kept in `window.told` instead, a (title, text) each."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    for home in ("HOME", "USERPROFILE"):                                     # (macOS's LaunchAgents)
+        monkeypatch.setenv(home, str(tmp_path / "home"))
+    if sys.platform == "win32":
+        _windows(monkeypatch)
     qt.application()
     window = manager.Manager(refresh_ms=150, tray=True)
     window.told = []
@@ -1854,7 +1860,9 @@ def test_tray_keeps_watching_and_tells_when_something_breaks(tray_window, monkey
 
         login = next(a for a in window.tray.menu.actions() if a.text().startswith("Start at login"))
         login.trigger()
-        assert '"gui" "--tray"' in launcher.autostart_path().read_text() and launcher.autostart()
+        assert launcher.autostart()
+        if sys.platform.startswith("linux"):
+            assert '"gui" "--tray"' in launcher.autostart_path().read_text()
         login.trigger()
         assert not launcher.autostart()
         notify = next(a for a in window.tray.menu.actions() if a.text().startswith("Notify me"))
@@ -2009,7 +2017,7 @@ def test_agents_page_sets_up_claude_code(window, monkeypatch):
 def test_new_server_writes_its_config_and_starts_it(window, monkeypatch, tmp_path):
     monkeypatch.setattr(forms, "servers_folder", lambda: tmp_path / "servers")
     started = []
-    monkeypatch.setattr(window, "start_server", lambda command, name, cwd=None: started.append((command, name)))
+    monkeypatch.setattr(window, "start_server", lambda command, name, cwd=None: started.append((command, name)) or True)
     dialog = forms.ServerDialog(window)
     assert dialog.dev_name.text() == "scope" and set(dialog._arg_edits) == {"points", "latency"}
     assert dialog._arg_edits["points"].placeholderText() == "1000"           # the driver's default
@@ -2029,13 +2037,27 @@ def test_new_server_writes_its_config_and_starts_it(window, monkeypatch, tmp_pat
     dialog.dev_name.setText("echo")
     dialog.dev_name.textEdited.emit("echo")
     assert dialog.create.isEnabled()
+    dialog.then.setCurrentIndex(dialog.then.findData(dialog.SAVE))
+    assert dialog.with_window.isHidden()                                     # (only for a server started now)
     dialog.then.setCurrentIndex(dialog.then.findData(dialog.ONCE))
+    assert not dialog.with_window.isHidden() and not dialog.with_window.isChecked()
+    dialog.with_window.click()                                               # whenever the window opens, too
     dialog.create.click()
     path = tmp_path / "servers" / "bench.toml"
     kwargs, devices = config.load(path)
     assert kwargs == {"name": "bench", "tcp": "0.0.0.0:8799"} and [d.name for d in devices] == ["scope", "echo"]
     assert devices[0].points == 500
     assert started == [([sys.executable, "-m", "insthub", "serve", str(path)], "bench")]
+    assert spin(3, lambda: inventory.autostart_servers() == {"bench": {"file": str(path), "python": sys.executable}})
+
+    monkeypatch.setattr(window, "start_server", lambda command, name, cwd=None: False)   # (it cannot be started)
+    dialog = forms.ServerDialog(window)
+    dialog.name.setText("rig")
+    dialog.then.setCurrentIndex(dialog.then.findData(dialog.ONCE))
+    dialog.with_window.click()
+    dialog.create.click()
+    assert (tmp_path / "servers" / "rig.toml").is_file()
+    assert not spin(0.5, lambda: "rig" in inventory.autostart_servers())   # not listed either
 
 
 def test_new_server_offers_the_devices_of_extensions(window, monkeypatch, tmp_path):
@@ -2559,6 +2581,128 @@ def test_a_server_started_by_hand_is_not_restarted_from_the_window(window, spawn
     window.restart_server(s, ask=True)
     assert said == ["restart child where you started it, to use the changes"]
     assert not spin(0.5, lambda: spawned.proc.poll() is not None)          # it runs on
+
+
+def config_path(folder: Path) -> Path:
+    """A server's config in `folder`, of one simulated device."""
+    path = folder / "lab.toml"
+    path.write_text('[devices.echo]\ndriver = "insthub.sim:Loopback"\n')
+    return path
+
+
+def test_the_servers_autostart_toml_lists_start_once_when_the_window_opens(monkeypatch, tmp_path):
+    """After its first scan the window starts each server of autostart.toml as it starts any: marked as the
+    window's, in its file's folder, its output in its log. Not one of that name that runs already, nor one
+    whose name a service has. One whose file is gone is said, and stays listed. Nothing starts again in that
+    run: not at a later scan, nor when the window comes back from the tray."""
+    folder = tmp_path / "lab"
+    folder.mkdir()
+    config = config_path(folder)
+    monkeypatch.setattr(service, "units", lambda: [{"name": "svc", "state": "inactive", "sub": "dead", "pid": None,
+                                                    "enabled": False, "unit": "u",
+                                                    "command": f'"python" "-m" "insthub" "serve" "{config}"'}])
+    for name, file in (("lab", config), ("t", config), ("svc", config), ("gone", tmp_path / "gone.toml")):
+        inventory.add_autostart(name, file, sys.executable)
+    started = []
+    start = manager.Manager.start_server
+    monkeypatch.setattr(manager.Manager, "start_server", lambda self, command, name, cwd=None:
+                        started.append((name, Path(cwd).resolve())) or start(self, command, name, cwd))
+    qt.application()
+    with insthub.Server("t", [sim.Loopback()]):                            # runs already
+        window = manager.Manager(refresh_ms=150)
+        try:
+            assert spin(15, lambda: word(window, "server", "local:lab") == "running"), started
+            assert started == [("lab", folder.resolve())]
+            s = window.servers["local:lab"]
+            assert s.entry["started_by"] == "window" and s.entry["cwd"] == str(folder.resolve())
+            assert window.started_here(s) and inventory.server_log("lab").is_file()
+            assert window.autostart_problems == [f"gone was not started: {tmp_path / 'gone.toml'} does not exist"]
+            window.show_page("servers")
+            assert "gone was not started" in window.servers_page.header.subtitle.text()
+            assert set(inventory.autostart_servers()) == {"lab", "t", "svc", "gone"}   # (all still listed)
+            inventory.remove_autostart("gone")
+            assert spin(3, lambda: window.autostart_problems == [])                # said while it is listed
+            lab, = window._spawned
+            lab.process.terminate()
+            assert lab.process.wait(10) == 0 and spin(5, lambda: "local:lab" not in window.servers)
+            window.show()                                                    # (as from the tray)
+            window.hide()
+            window.show()
+            spin(1)
+            assert started == [("lab", folder.resolve())] and "local:lab" not in window.servers
+        finally:
+            for proc in window._spawned:
+                proc.process.terminate()
+                proc.process.wait(10)
+            window.close()
+            spin(0.1)
+
+
+def test_a_broken_autostart_toml_is_said_and_starts_nothing(monkeypatch, tmp_path):
+    """Said when the window opens, naming the file, and on the Servers and Settings pages while it is so."""
+    path = inventory.autostart_file()
+    path.write_text(f'[lab]\nfile = "{config_path(tmp_path)}"\npython = "{sys.executable}"\n[rf\n')
+    started, said = [], []
+    monkeypatch.setattr(manager.Manager, "start_server", lambda self, *a, **k: started.append(a))
+    monkeypatch.setattr(manager.Manager, "say", lambda self, text, ms=5000: said.append(text))
+    qt.application()
+    window = manager.Manager(refresh_ms=150)
+    try:
+        assert spin(5, lambda: window._scanned)
+        assert any(t.startswith(f"{path}: Expected ']'") and t.endswith("no server was started from it")
+                   for t in said), said
+        window.show_page("servers")
+        assert f"{path}: Expected ']'" in window.servers_page.header.subtitle.text()
+        window.show_page("settings")
+        assert "Expected ']'" in window.settings_page.paths["autostart"].text()
+        path.write_text(path.read_text().replace("[rf\n", ""))              # mended: no longer said, but
+        assert spin(3, lambda: not window.autostart_problems and "lab" in window.autostart)
+        assert started == []                                                 # started only when the window opens
+    finally:
+        window.close()
+        spin(0.1)
+
+
+def test_starts_with_this_window_is_switched_on_the_page_of_a_server_the_window_started(window, monkeypatch,
+                                                                                         tmp_path):
+    """Only for a server the window started that runs a file and is not a service. The switch adds it to
+    autostart.toml, with its file and Python, or takes it off; Stop then says that it starts again."""
+    config = config_path(tmp_path)
+    asked = []
+    monkeypatch.setattr(window, "confirm", lambda title, text, *a: asked.append(text) and False)
+    with insthub.Server("t", [sim.Loopback()]):
+        assert spin(5, lambda: word(window, "server", "local:t") == "running")
+        window.open_server("local:t")
+        page = window.server_page
+        assert page.with_window_row.isHidden()                               # started by hand
+        monkeypatch.setattr(window, "started_here", lambda s: True)
+        window.render()
+        assert page.with_window_row.isHidden()                               # as insthub sim: it runs no file
+        assert "lingering" in page.service.text()                            # (systemd: see below)
+        monkeypatch.setattr(pages, "server_file", lambda s: config)
+        window.render()
+        assert not page.with_window_row.isHidden() and not page.with_window.isChecked()
+        read = inventory.autostart_servers  # (slow: a scan that read the file before it changed ends after)
+        monkeypatch.setattr(inventory, "autostart_servers", lambda: (read(), time.sleep(0.2))[0])
+        page.with_window.click()
+        assert not spin(1.5, lambda: not page.with_window.isChecked())      # not even as such a scan read it
+        listed = {"t": {"file": str(config), "python": sys.executable}}
+        assert read() == listed and window.autostart == listed and page.with_window.isEnabled()
+        assert page.with_window_row.hint.text().startswith("On:")
+        window.stop_server(window.servers["local:t"])
+        assert "starts again the next time this window opens" in asked[-1]
+        page.with_window.click()
+        assert spin(3, lambda: inventory.autostart_servers() == {})
+        assert spin(3, lambda: page.with_window.isEnabled() and not page.with_window.isChecked())
+        window.stop_server(window.servers["local:t"])
+        assert "starts again" not in asked[-1]
+
+        monkeypatch.setattr(service, "units", lambda: (_ for _ in ()).throw(service.BusError("no systemd")))
+        assert spin(3, lambda: "lingering" not in page.service.text())       # (where logging out ends it)
+        unit = {"enabled": True, "command": f'"python" "-m" "insthub" "serve" "{config}"', "unit": "u", "name": "t",
+                "state": "active", "sub": "running", "pid": os.getpid()}
+        monkeypatch.setattr(service, "units", lambda: [unit])
+        assert spin(3, lambda: not page.login_row.isHidden() and page.with_window_row.isHidden())   # a service
 
 
 def test_a_refused_start_at_login_change_shows_the_real_state_at_once(monkeypatch):
@@ -3219,6 +3363,107 @@ def test_launcher(tmp_path, monkeypatch, capsys):
         assert result.returncode == 0, result.stdout + result.stderr
     assert cli.main(["gui", "--uninstall"]) == 0
     assert not menu.exists() and not shortcut.exists() and not icon.exists() and not autostart.exists()
+
+
+def _windows(monkeypatch) -> dict:
+    """Windows, with a registry of its own (winreg as far as launcher.py uses it): {(key, name): value}."""
+    values = {}
+
+    def query(key, name):
+        if (key, name) not in values:
+            raise FileNotFoundError(2, "The system cannot find the file specified")
+        return values[key, name], 1
+
+    def delete(key, name):
+        if values.pop((key, name), None) is None:
+            raise FileNotFoundError(2, "The system cannot find the file specified")
+
+    winreg = types.SimpleNamespace(
+        HKEY_CURRENT_USER="HKCU", REG_SZ=1, KEY_SET_VALUE=2, QueryValueEx=query, DeleteValue=delete,
+        OpenKey=lambda root, path, *access: contextlib.nullcontext((root, path)),
+        CreateKey=lambda root, path: contextlib.nullcontext((root, path)),
+        SetValueEx=lambda key, name, reserved, kind, value: values.__setitem__((key, name), value))
+    monkeypatch.setitem(sys.modules, "winreg", winreg)
+    monkeypatch.setattr(sys, "platform", "win32")
+    return values
+
+
+def test_start_at_login_on_windows(window, monkeypatch, tmp_path):
+    """A value of the Run key in the registry, which runs the window in the tray with pythonw.exe (no console
+    window), quoted as Windows reads a command line. Turned off in Startup apps, it is off until it is turned on
+    here. The tray menu and Settings offer it, as on Linux; Settings offers no file to open for its own
+    settings, which Qt keeps in the registry there."""
+    values = _windows(monkeypatch)
+    run = (("HKCU", launcher.RUN_KEY), "insthub")
+    python = tmp_path / "Program Files" / "Python" / "python.exe"
+    python.parent.mkdir(parents=True)
+    monkeypatch.setattr(sys, "executable", str(python))
+    assert not launcher.autostart()
+    launcher.set_autostart(True)
+    assert launcher.autostart() and values[run] == f'"{python}" -m insthub gui --tray'   # (no pythonw.exe there)
+    (python.parent / "pythonw.exe").touch()
+    launcher.set_autostart(True)
+    assert values[run] == f'"{python.parent / "pythonw.exe"}" -m insthub gui --tray'
+    approved = (("HKCU", launcher.APPROVED_KEY), "insthub")
+    values[approved] = b"\x03" + bytes(11)                                  # turned off in Startup apps
+    assert not launcher.autostart() and run in values
+    launcher.set_autostart(True)                                             # on again: Startup apps's choice goes
+    assert launcher.autostart() and approved not in values
+    launcher.set_autostart(False)
+    launcher.set_autostart(False)                                            # (not set: nothing to remove)
+    assert not launcher.autostart() and run not in values
+
+    page, tray = pages.SettingsPage(window), systray._Tray(window)
+    assert not page.login_row.isHidden() and page.menu_row.isHidden()      # (the applications menu: Linux's)
+    settings = page.paths["settings"].parentWidget()
+    assert not [b.text() for b in settings.findChildren(qt.QtWidgets.QPushButton) if not b.isHidden()]
+    next(a for a in tray.menu.actions() if a.text() == "Start at login, in the tray").trigger()
+    tray.hide()
+    assert launcher.autostart()
+    values[approved] = b"\x03" + bytes(11)
+    assert launcher.uninstall() == [rf"HKEY_CURRENT_USER\{launcher.RUN_KEY}\insthub"]   # (also when turned off)
+    assert values == {} and launcher.uninstall() == []
+
+
+def test_start_at_login_on_macos(window, monkeypatch, tmp_path):
+    """A LaunchAgent in ~/Library/LaunchAgents, which runs the window in the tray with this Python."""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    for home in ("HOME", "USERPROFILE"):                                     # (where ~ is, on POSIX and on Windows)
+        monkeypatch.setenv(home, str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))             # (uninstall looks for Linux's launcher)
+    monkeypatch.setattr(launcher, "desktop_dir", lambda: None)
+    agent = tmp_path / "Library" / "LaunchAgents" / "io.github.tim4431.insthub.gui.plist"
+    assert launcher.autostart_path() == agent and not launcher.autostart()
+    page = pages.SettingsPage(window)
+    assert not page.login_row.isHidden() and page.menu_row.isHidden()
+    page.login.click()
+    assert launcher.autostart() and plistlib.loads(agent.read_bytes()) == {
+        "Label": "io.github.tim4431.insthub.gui", "RunAtLoad": True, "ProcessType": "Interactive",
+        "ProgramArguments": [sys.executable, "-m", "insthub", "gui", "--tray"]}
+    assert launcher.uninstall() == [agent] and not agent.exists() and not launcher.autostart()
+
+
+def test_the_files_of_settings_are_those_of_this_computer(window, monkeypatch):
+    """autostart.toml, which Edit makes (a list of no server) and opens; the folder of the background
+    services only where there are systemd user services, as New server's choice of one."""
+    window.show_page("settings")
+    page = window.settings_page
+    path = inventory.autostart_file()
+    assert str(path) in page.paths["autostart"].text() and not path.exists()
+    row = page.paths["autostart"].parentWidget()
+    next(b for b in row.findChildren(qt.QtWidgets.QPushButton) if b.text() == "Edit").click()
+    ed = editor_of(window, path)
+    assert ed.code.toPlainText().startswith("# Servers the insthub window starts when it opens")
+    assert inventory.autostart_servers() == {}
+    services = page.paths["services"].parentWidget()
+    for units, shown in ((list, True), (lambda: (_ for _ in ()).throw(service.BusError("no systemd")), False)):
+        monkeypatch.setattr(service, "units", units)                         # (list: systemd, and no unit)
+        assert spin(3, lambda shown=shown: window._systemd == shown)
+        window.show_page("settings")
+        assert services.isHidden() != shown
+        dialog = forms.ServerDialog(window)
+        assert (dialog.then.findData(dialog.SERVICE) >= 0) == shown
+        dialog.close()
 
 
 def test_the_log_of_a_server_without_a_journal_or_a_log_file(window, monkeypatch):

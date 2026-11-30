@@ -2,8 +2,8 @@
 There is no Qt here: the window calls these on its worker threads (everything
 that may block) or with what they returned (everything else), and shows it.
 
-    Backend          finds the servers (the registry folder, devices.toml, systemd), asks
-                     each how it is (one connection per server), stops one; every method may block
+    Backend          finds the servers (the registry folder, devices.toml, systemd, autostart.toml),
+                     asks each how it is (one connection per server), stops one; every method may block
     Server           a server as the window knows it: where it is, its process and service,
                      what it said when last asked, how fast its streams go, previews
     server_state()   (status, word, sentence) of a server, and device_state() of a device:
@@ -15,6 +15,9 @@ that may block) or with what they returned (everything else), and shows it.
                          in a log file (server_log, ui_log); what it said if it failed
     server_file(), server_python()  the file a server runs, and the Python it runs in
     toml_config()    that file when it is a .toml config, which the window can change
+    autostart_servers(), add_autostart(), remove_autostart()
+                     your list of the servers the window starts when it opens (autostart.toml);
+                     autostart_command() starts one
 """
 from __future__ import annotations
 
@@ -33,7 +36,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import registry, service
+from . import config, registry, service, tomlfile
 from .client import PROCESS_TOKEN, Client, connect, discover
 from .device import busy_with, summarize
 from .errors import BusError
@@ -58,7 +61,8 @@ class Backend:
 
     def scan(self) -> dict:
         """Running servers, the servers on other computers that devices.toml names (with the
-        devices it lists there: registry.remote_addresses), installed services."""
+        devices it lists there: registry.remote_addresses), installed services, and the servers
+        the window starts when it opens (autostart_servers)."""
         try:
             remote, remote_error = registry.remote_addresses(), None
         except BusError as e:  # (it names the file)
@@ -67,7 +71,12 @@ class Backend:
             units = service.units()
         except BusError:
             units = None  # no systemd user services here
-        return {"servers": discover(), "remote": remote, "remote_error": remote_error, "services": units}
+        try:
+            listed, listed_error = autostart_servers(), None
+        except ValueError as e:  # (it names the file)
+            listed, listed_error = {}, str(e)
+        return {"servers": discover(), "remote": remote, "remote_error": remote_error, "services": units,
+                "autostart": listed, "autostart_error": listed_error}
 
     def client(self, address: str) -> Client:
         with self._lock:
@@ -378,6 +387,87 @@ def toml_config(s: Server) -> Path | None:
     script, or when the file is not known."""
     path = server_file(s)
     return path if path is not None and path.suffix == ".toml" else None
+
+
+# ---------------------------------------------------------------- the servers the window starts when it opens
+#: The first line of autostart.toml, when the window makes it
+AUTOSTART_HEADER = ('# Servers the insthub window starts when it opens ("Starts with this window").  Written by '
+                    "insthub gui; edit freely.\n")
+
+
+def autostart_file() -> Path:
+    """Your list of the servers the window starts when it opens ($INSTHUB_AUTOSTART, default
+    autostart.toml in registry.config_dir()): a table each, named as the server, with its file (a
+    .toml config or a .py script) and its Python, as `insthub service install` takes them.
+
+        [lab]
+        file = "/home/me/lab/lab.toml"
+        python = "/home/me/lab/.venv/bin/python"
+    """
+    path = os.environ.get("INSTHUB_AUTOSTART")
+    return Path(path) if path else registry.config_dir() / "autostart.toml"
+
+
+def autostart_servers() -> dict[str, dict]:
+    """The servers of your list: {name: {"file": ..., "python": ...}}.  Raises ValueError (naming
+    the file) if it cannot be read, is not valid TOML, or a table of it is not as above."""
+    path = autostart_file()
+    if not path.exists():
+        return {}
+    listed = config._read(path)
+    for name, entry in listed.items():
+        try:
+            registry.check_name(name, "server name")
+        except ValueError as e:
+            raise ValueError(f"{path}: {e}") from None
+        if not isinstance(entry, dict) or not all(isinstance(entry.get(key), str) for key in ("file", "python")):
+            raise ValueError(f'{path}: [{name}] should give the server\'s file and its Python, as file = '
+                             '"/home/me/lab/lab.toml" and python = "/home/me/lab/.venv/bin/python"')
+    return listed
+
+
+def add_autostart(name: str, file: str | Path, python: str | Path) -> dict[str, dict]:
+    """Add a server to your list (or change its file and Python), keeping the rest of the file as it
+    is.  Returns what the list holds now.  Raises ValueError (naming the file) if it cannot be read,
+    or changed safely."""
+    listed = autostart_servers()
+    entry = {"file": str(file), "python": str(python)}
+    _write_autostart({(name,): entry})
+    return {**listed, name: entry}
+
+
+def remove_autostart(name: str) -> dict[str, dict]:
+    """Take a server off your list, as add_autostart() changes it; returns what the list holds now."""
+    listed = autostart_servers()
+    if listed.pop(name, None) is not None:
+        _write_autostart({(name,): None})
+    return listed
+
+
+def autostart_command(name: str, entry: dict) -> tuple[list[str], Path]:
+    """What starts a server of your list (an entry of autostart_servers), and the folder it starts in:
+    its file's, as New server starts it.  Raises BusError if its file is gone or is no server file, if
+    its Python is not a program, or if its .toml config names its server otherwise (the window would
+    not see it run, and would start it again)."""
+    file, python = Path(entry["file"]).expanduser(), os.path.expanduser(entry["python"])
+    command = service.command_for(file, python)
+    if not os.access(python, os.X_OK):
+        raise BusError(f"{python} is not a program")
+    if file.suffix == ".toml":
+        try:
+            named = config._read(file).get("server", {}).get("name", file.stem)
+        except ValueError as e:  # (it names the file)
+            raise BusError(str(e)) from None
+        if named != name:
+            raise BusError(f"{file.name} names its server {named}: list it as [{named}]")
+    return command, file.resolve().parent
+
+
+def _write_autostart(changes: dict) -> None:
+    try:
+        tomlfile.update(autostart_file(), changes, new_file=AUTOSTART_HEADER)
+    except (OSError, ValueError) as e:  # (OSError: it, or its folder, may not be written; it is another's link)
+        raise ValueError(f"{autostart_file()}: {getattr(e, 'strerror', None) or e}") from None
 
 
 # ---------------------------------------------------------------- previews (worker threads)

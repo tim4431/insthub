@@ -12,7 +12,8 @@ typed into a file by hand.  Each shows the file it writes or the command it runs
                       device brings its keys, and its Python to run the server (one Python
                       per server: it says which devices another would suit).  Writes
                       NAME.toml (config.dump), then starts
-                      it as a background service (at login or not), or once, or not at all.
+                      it as a background service (at login or not), or once (and whenever the
+                      window opens, or not: autostart.toml), or not at all.
                       Existing (`path=`): the same form, filled from the file; saving changes
                       only what was changed (tomlfile.edit: comments stay), then restarts it.
     ServiceDialog     keep an existing .toml config or .py server running in the background
@@ -634,6 +635,11 @@ class ServerDialog(QtWidgets.QDialog):
         form.addRow(ui.label("Then", "label"), self.then)
         self.login_label = ui.label("Start at login", "label")
         form.addRow(self.login_label, self.login)
+        self.with_window = ui.Switch(False)
+        self.with_window.setToolTip("Start it whenever this window opens, unless it runs already (autostart.toml "
+                                    "lists it)")
+        self.with_window_label = ui.label("Start with this window", "label")
+        form.addRow(self.with_window_label, self.with_window)
         box.addLayout(form)
         self.then_note = ui.label("", "small", wrap=True)
         box.addWidget(self.then_note)
@@ -1089,12 +1095,14 @@ class ServerDialog(QtWidgets.QDialog):
         service_chosen = then == self.SERVICE
         self.login.setVisible(service_chosen)
         self.login_label.setVisible(service_chosen)
+        self.with_window.setVisible(then == self.ONCE)
+        self.with_window_label.setVisible(then == self.ONCE)
+        logout = "or, with lingering off, you log out" if self.window._systemd else "or you log out"
         self.then_note.setText({
             self.SERVICE: "A systemd user service: it is started again if it crashes, and its output is kept. "
                           "The Python must be the one that has the drivers' packages; a virtualenv next to the "
                           "driver or the config is picked by itself.",
-            self.ONCE: "It runs in the background until you stop it (on its page), or, with lingering off, "
-                       "you log out.",
+            self.ONCE: f"It runs in the background until you stop it (on its page), {logout}.",
             self.RESTART: "The server reads its config only when it starts.",
             self.SAVE: "" if self.existing is None else
                        "The server reads its config only when it starts: restart it to use the changes.",
@@ -1161,7 +1169,9 @@ class ServerDialog(QtWidgets.QDialog):
                             f"{service.PREFIX}{name} installed and started"
                             + ("" if login else "; it does not start at login"))
         elif then == self.ONCE:
-            self.window.start_server([python, "-m", "insthub", "serve", str(path)], name, cwd=path.parent)
+            started = self.window.start_server([python, "-m", "insthub", "serve", str(path)], name, cwd=path.parent)
+            if started and self.with_window.isChecked():
+                self.window.set_with_window(name, True, path, python)
         else:
             self.window.say(f"Saved {path}. Start it with: insthub serve {path}", 10000)
 

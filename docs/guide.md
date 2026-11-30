@@ -669,7 +669,11 @@ asks the server, which closes its instruments first (see [stopping a
 server](running-servers.md#stopping-a-server)). **Restart** does the same
 for a server the window started, then starts it again with the same command
 in the same folder, also after the window was closed and opened again. A
-server started in a terminal is restarted there. **Logs** shows what a
+server started in a terminal is restarted there. A server the window started
+from a `.toml` or `.py` file has **Starts with this window** where a service
+has **Starts at login**: when it is on, the window starts the server each
+time it opens (see [servers that start with the
+window](running-servers.md#servers-that-start-with-the-window)). **Logs** shows what a
 server logged: a service's journal, the output of a server the window
 started, or, for any other server (one started in a terminal, one on another
 computer), the last lines it keeps itself. **⋯ → Edit lab.toml...** changes its config
@@ -700,7 +704,9 @@ files by hand:
   folder and the keys its manifest gives, and the extension's Python to run
   the server. It writes `NAME.toml`
   (in `~/.config/insthub/servers` unless you choose another folder) and starts
-  the server as a background service, or once, or not at all.
+  the server as a background service, or in the background until it is
+  stopped, or not at all. Started that way, it can also start whenever the
+  window opens (**Start with this window**).
 - **Add a device to a server...** adds an instrument to a server that runs
   from a `.toml` file (it asks which, if there are several), then restarts it.
 - **Keep a server running...** installs an existing `.toml` or `.py` server as
@@ -718,15 +724,18 @@ recipes folder and opens it in a window of its own, to write recipes in, and
 [agents](agents.md)); a connected agent is listed as "AI agent (Claude Code)"
 and counted in the sidebar. **Settings** chooses a light or dark look (or the
 desktop's) and turns the previews or the notifications off. It starts the
-window at login and puts it in the applications menu, as the tray menu and
-`insthub gui --install` do (below). It shows the files insthub uses (**Edit**
-beside `devices.toml` changes it in a window of its own, **Open** in your
-text editor) and your [extensions](#extensions): where each was found, and
-what is wrong with one that cannot be used. **Add folder...** and **Remove**
-change your list of them.
+window at login, as the tray menu does, and on Linux puts it in the
+applications menu, as `insthub gui --install` does (below). It shows the
+files insthub uses (**Edit** beside `devices.toml` and `autostart.toml`
+changes it in a window of its own, **Open** in your text editor) and your
+[extensions](#extensions): where each was found, and what is wrong with one
+that cannot be used. **Add folder...** and **Remove** change your list of
+them.
 
 The window is an ordinary client: it needs only Qt, never waits for a server,
-and can be closed and reopened at any time without affecting anything.
+and can be closed and reopened at any time. Closing it leaves the servers
+running, and opening it starts only those of `autostart.toml` that do not
+run.
 
 Closing the window does not stop it: it goes on watching from an icon in the
 tray (the top bar). Its lower-right node is a status light: green while all is
@@ -737,9 +746,10 @@ instrument, a server stops answering or a service fails, a notification says
 so; click it to see what broke. A notification also says when an AI agent
 starts using the instruments. The tray menu can turn notifications off, and
 **Start at login** starts the window in the tray each time you log in
-(`insthub gui --tray`). Starting `insthub gui` while it already runs brings up
-the window that is there. Desktops without a tray (GNOME without its
-AppIndicator extension) close the window as usual.
+(`insthub gui --tray`), on Linux, Windows and macOS. It then starts the
+servers whose **Starts with this window** is on. Starting `insthub gui`
+while it already runs brings up the window that is there. Desktops without
+a tray (GNOME without its AppIndicator extension) close the window as usual.
 
 To start it from an icon instead of a terminal, run once:
 
@@ -760,7 +770,7 @@ VS Code does, and underlines what is wrong.
 | What | Where |
 |---|---|
 | a recipe's code: the lines of its function, numbered as in its file | open the recipe, on the **Recipes** page or the **Recipes** tab of a device's page |
-| all of a file, in a window of its own: a file of recipes, a server's config (its `.toml`, or its `.py`), `devices.toml` | **Open file** on an open recipe, **Open its file** in a recipe tile's **...** menu, or the file's name above its recipes; **New recipe file...** on the **Recipes** page; **⋯ → Open lab.toml as text** on a server's page; **Edit** beside `devices.toml` in **Settings** |
+| all of a file, in a window of its own: a file of recipes, a server's config (its `.toml`, or its `.py`), `devices.toml`, `autostart.toml` | **Open file** on an open recipe, **Open its file** in a recipe tile's **...** menu, or the file's name above its recipes; **New recipe file...** on the **Recipes** page; **⋯ → Open lab.toml as text** on a server's page; **Edit** beside `devices.toml` or `autostart.toml` in **Settings** |
 | the keys of a device that have no field of their own (**more keys**), and the file as it will be, read-only | the New server and **Edit lab.toml...** form |
 | a command's arguments | the **Commands** tab of a device's page (completions only, no colours) |
 

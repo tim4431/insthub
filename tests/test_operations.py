@@ -1,9 +1,10 @@
 """Operations: a server's log read from elsewhere, a server stopped from elsewhere, the file a server here
-runs, every device's state at once, servers on other computers found from devices.toml, and connecting with a
-time limit."""
+runs, the servers the window starts when it opens (autostart.toml), every device's state at once, servers on
+other computers found from devices.toml, and connecting with a time limit."""
 import json
 import logging
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -274,6 +275,61 @@ def test_the_window_knows_the_file_a_server_here_runs_from_its_registry_entry(tm
     assert inventory.server_file(s) is None                                  # an older insthub's: unknown ...
     monkeypatch.setattr(inventory, "_cmdline", lambda pid: [sys.executable, "-m", "insthub", "serve", str(cfg)])
     assert inventory.server_file(s) == cfg                                   # ... unless /proc says it
+
+
+def test_the_servers_the_window_starts_are_listed_in_autostart_toml(tmp_path, monkeypatch):
+    """A table per server, with its file and its Python. Adding and removing one keeps the rest of the file,
+    comments too; a file that cannot be read is named, and never written over."""
+    path = inventory.autostart_file()
+    lab, rf, python = tmp_path / "lab.toml", tmp_path / "rf.py", sys.executable
+    assert inventory.autostart_servers() == {} and inventory.remove_autostart("lab") == {}
+    assert not path.exists()                                                 # (nothing to take off: not made)
+    assert inventory.add_autostart("lab", lab, python) == {"lab": {"file": str(lab), "python": python}}
+    assert path.read_text().startswith("# Servers the insthub window starts when it opens")
+    path.write_text(path.read_text().replace("\n", "\n# my own note\n", 1))     # (under the first line)
+    inventory.add_autostart("rf", rf, python)
+    inventory.add_autostart("lab", tmp_path / "lab2.toml", python)          # listed: changed where it is
+    assert inventory.autostart_servers() == {"lab": {"file": str(tmp_path / "lab2.toml"), "python": python},
+                                             "rf": {"file": str(rf), "python": python}}
+    assert inventory.remove_autostart("lab") == {"rf": {"file": str(rf), "python": python}}
+    assert inventory.autostart_servers() == {"rf": {"file": str(rf), "python": python}}
+    assert "# my own note" in path.read_text() and "[lab]" not in path.read_text()
+
+    for broken, said in (("[rf\n", "Expected ']'"),
+                         ('[rf]\nfile = "rf.py"\n', "should give the server's file and its Python"),
+                         ('["two words"]\nfile = "a"\npython = "b"\n', "bad server name 'two words'")):
+        path.write_text(broken)
+        for call in (inventory.autostart_servers, lambda: inventory.add_autostart("lab", lab, python),
+                     lambda: inventory.remove_autostart("rf")):
+            with pytest.raises(ValueError, match=f"^{re.escape(str(path))}: .*{re.escape(said)}"):
+                call()
+        assert path.read_text() == broken
+        assert inventory.Backend().scan()["autostart_error"].startswith(f"{path}: ")
+
+    monkeypatch.delenv("INSTHUB_AUTOSTART")                                  # (conftest.py's)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    assert inventory.autostart_file() == tmp_path / "config" / "insthub" / "autostart.toml"
+
+
+def test_a_server_of_autostart_toml_starts_with_its_python_in_its_folder(tmp_path, monkeypatch):
+    """~ in its file and its Python is your home folder. It is not started when its file is gone, when its Python
+    is not a program, or when its config names its server otherwise: the window would not see it run."""
+    for home in ("HOME", "USERPROFILE"):                                      # (where ~ is, on POSIX and on Windows)
+        monkeypatch.setenv(home, str(tmp_path))
+    (tmp_path / "lab").mkdir()
+    (tmp_path / "lab" / "lab.toml").write_text("[devices]\n")
+    (tmp_path / "lab" / "rf.toml").write_text('[server]\nname = "bench"\n')
+    python = tmp_path / "python"
+    python.write_text("")
+    python.chmod(0o755)
+    command, cwd = inventory.autostart_command("lab", {"file": "~/lab/lab.toml", "python": "~/python"})
+    assert command == [str(python), "-m", "insthub", "serve", str(tmp_path / "lab" / "lab.toml")]
+    assert cwd == tmp_path / "lab"
+    for name, entry, said in (("rf", {"file": "~/lab/rf.toml", "python": "~/python"}, "names its server bench"),
+                              ("gone", {"file": "~/gone.toml", "python": "~/python"}, "does not exist"),
+                              ("lab", {"file": "~/lab/lab.toml", "python": "~/nope"}, "is not a program")):
+        with pytest.raises(insthub.BusError, match=said):
+            inventory.autostart_command(name, entry)
 
 
 def test_an_exception_of_the_main_thread_is_logged_unless_the_program_has_its_own_hook(tmp_path):

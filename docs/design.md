@@ -1257,8 +1257,13 @@ pulse sequencer.
 5. **Agents**: should a manifest point to documentation or hints for agents,
    and how would `insthub mcp` show them without knowing any device?
 6. **Windows and macOS**: finding extensions and starting programs is
-   portable, but services are systemd only. What should `insthub service` use
-   there (see [Windows](running-servers.md#windows))?
+   portable, but services are systemd only. There the window keeps servers
+   running instead: it starts those of `autostart.toml` when it opens, and it
+   starts at login itself ([servers that start with the
+   window](running-servers.md#servers-that-start-with-the-window)). That
+   gives no restart after a crash, and nothing runs before somebody logs in.
+   What should `insthub service` use there to give both: the Task Scheduler,
+   launchd (see [Windows](running-servers.md#windows))?
 7. **The code editors on real desktops**: their popups were tried only on
    Qt's offscreen platform. Where a popup shows and who has the keyboard on
    Wayland (where Pyzo's editor reports its completion popup failing with Qt

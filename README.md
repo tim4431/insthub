@@ -250,7 +250,10 @@ for frame in thermo.subscribe("temperature"):
 service. It starts when you log in, restarts 5 seconds after a crash (but
 gives up after 5 starts in 5 minutes, instead of restarting all day), and
 keeps its log. After you change a driver, `insthub service update` restarts
-the services that run older code.
+the services that run older code. Services need Linux with systemd. On
+Windows and macOS the window keeps servers running instead: it starts the
+ones you choose each time it opens, and it can start at login ([servers that
+start with the window](docs/running-servers.md#servers-that-start-with-the-window)).
 
 From then on, any terminal can use the instruments:
 
@@ -379,7 +382,7 @@ does this setup with a click. See [AI agents](docs/agents.md).
 
 ## Status
 
-- 739 tests cover calls, streams, device lifecycle, finding servers,
+- 749 tests cover calls, streams, device lifecycle, finding servers,
   reconnecting, mixed insthub versions, the command line, config files,
   services, extensions, recipes, the GUIs, the agent interface, and how
   little `import insthub` loads. Run them with `python -m pytest tests`

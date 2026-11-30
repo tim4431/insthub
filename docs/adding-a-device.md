@@ -354,6 +354,12 @@ next to the file by itself and has a **Start at login** switch. Or
 **Add → New server...**, which writes the file and installs it in one go. More
 in [running servers](running-servers.md#keeping-a-server-running).
 
+Services need Linux with systemd. On Windows and macOS, the window starts the
+server instead, each time it opens: list the file in `autostart.toml` (**Edit**
+beside it on the window's Settings page), or make the server with **New
+server...** with **Start with this window** on ([servers that start with the
+window](running-servers.md#servers-that-start-with-the-window)).
+
 ## 6. Change it later
 
 The server reads its config file only when it starts. To change a setting:

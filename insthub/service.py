@@ -318,10 +318,16 @@ def _judge(unit: dict, text: str) -> dict:
     return {"stale": _differences(have, want, old, "now") or None, "unchecked": None}
 
 
-def _systemctl(*args: str, check: bool = True) -> subprocess.CompletedProcess:
+def _need_systemd() -> None:
+    """Raises BusError unless this computer has systemd user services (Linux, in a login session)."""
     if shutil.which("systemctl") is None or not os.environ.get("XDG_RUNTIME_DIR"):
         raise BusError("`insthub service` needs systemd user services (Linux, in a login session). "
-                       "Elsewhere, start the server from your system's own autostart mechanism.")
+                       "Elsewhere, the manager window keeps servers running: Starts with this window on a "
+                       "server's page (see docs/running-servers.md#servers-that-start-with-the-window).")
+
+
+def _systemctl(*args: str, check: bool = True) -> subprocess.CompletedProcess:
+    _need_systemd()
     result = subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True)
     if check and result.returncode != 0:
         raise BusError(f"systemctl --user {' '.join(args)} failed: {result.stderr.strip() or result.stdout.strip()}")
@@ -460,9 +466,11 @@ def units(name: str | None = None) -> list[dict]:
     systemd restarted it since it was started), result (how it last ended: "success", "exit-code",
     "start-limit-hit" once it gave up, ...), command, unit (the path of its file), stale (what is
     old about its unit, when an older insthub wrote it, else None) and unchecked (why its unit was
-    not judged: not written by insthub, changed by hand, ...; else None): see _judge."""
+    not judged: not written by insthub, changed by hand, ...; else None): see _judge.  Raises
+    BusError where there are no systemd user services, also when none is installed."""
     paths = [unit_dir() / _unit(name)] if name else sorted(unit_dir().glob(f"{PREFIX}*.service"))
     if not paths:
+        _need_systemd()  # (none installed, or none can be: Windows, macOS)
         return []
     out = _systemctl("show", "--property=Id,ActiveState,SubState,UnitFileState,MainPID,NRestarts,Result",
                      *(path.name for path in paths), check=False).stdout
