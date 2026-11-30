@@ -710,7 +710,9 @@ files by hand:
 - **Add a device to a server...** adds an instrument to a server that runs
   from a `.toml` file (it asks which, if there are several), then restarts it.
 - **Keep a server running...** installs an existing `.toml` or `.py` server as
-  a service.
+  a service. Without systemd, the window starts it now and, with **Start with
+  this window** on, each time the window opens (see [servers that start with
+  the window](running-servers.md#servers-that-start-with-the-window)).
 - **Devices on another computer...** asks a server there which devices it has
   and lists them in `devices.toml`.
 - **Simulated instruments** starts `insthub sim`.

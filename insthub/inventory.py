@@ -12,9 +12,11 @@ that may block) or with what they returned (everything else), and shows it.
     program_name()   what to call a program connected to a server ('experiment.py',
                      'AI agent (Claude Code)')
     spawn(), Launched    starting a server or a window for a device in the background, its output
-                         in a log file (server_log, ui_log); what it said if it failed
+                         in a log file (server_log, ui_log); what it said if it failed;
+                         command_line() a command as this system's shell reads it
     server_file(), server_python()  the file a server runs, and the Python it runs in
-    toml_config()    that file when it is a .toml config, which the window can change
+    toml_config()    that file when it is a .toml config, which the window can change;
+                     toml_server_name() the name its server takes
     autostart_servers(), add_autostart(), remove_autostart()
                      your list of the servers the window starts when it opens (autostart.toml);
                      autostart_command() starts one
@@ -230,7 +232,8 @@ def command_name(argv: list[str]) -> str:
 
 
 def server_log(name: str) -> Path:
-    """Where the output of a server the window started goes (the runtime folder, so it is gone at logout)."""
+    """Where the output of a server the window started goes: the runtime folder (with XDG_RUNTIME_DIR,
+    gone at logout; on Windows and macOS, a folder in the temporary folder, which stays)."""
     return registry.runtime_dir() / f"{name}.log"
 
 
@@ -314,12 +317,19 @@ def spawn(command: list[str], log: Path, title: str, cwd: str | Path | None = No
     detached = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} \
         if os.name == "nt" else {"start_new_session": True}
     with open(log, "ab") as out:
-        out.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')}: {shlex.join(map(str, command))}\n".encode())
+        out.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')}: {command_line(command)}\n".encode())
         out.flush()
         offset = out.tell()
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, cwd=cwd,
                                    env={**(os.environ if env is None else env), "PYTHONUNBUFFERED": "1"}, **detached)
     return Launched(process, Path(log), title, cwd, offset=offset)
+
+
+def command_line(command: list) -> str:
+    """A command as one line that this system's shell reads back: with cmd's quoting on Windows, else
+    with a POSIX shell's."""
+    command = [str(arg) for arg in command]
+    return subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command)
 
 
 def tail(path: Path, lines: int = 500, start: int = 0) -> str:
@@ -455,12 +465,23 @@ def autostart_command(name: str, entry: dict) -> tuple[list[str], Path]:
         raise BusError(f"{python} is not a program")
     if file.suffix == ".toml":
         try:
-            named = config._read(file).get("server", {}).get("name", file.stem)
+            named = toml_server_name(file)
         except ValueError as e:  # (it names the file)
             raise BusError(str(e)) from None
         if named != name:
             raise BusError(f"{file.name} names its server {named}: list it as [{named}]")
     return command, file.resolve().parent
+
+
+def toml_server_name(file: Path) -> str:
+    """The name the server of a .toml config takes, the one the window knows it by: its [server]
+    name, else the file's name without .toml.  Raises ValueError (naming the file) if it cannot
+    be read, or its [server] is no table with a name in text."""
+    table = config._read(file).get("server", {})
+    name = table.get("name", file.stem) if isinstance(table, dict) else None
+    if isinstance(name, str):
+        return name
+    raise config.ConfigError(f'{file}: [server] should be a table, with its name in text: name = "lab"')
 
 
 def _write_autostart(changes: dict) -> None:

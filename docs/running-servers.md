@@ -130,22 +130,24 @@ This is the way to do it on Windows and macOS, which have no systemd, and it
 works on Linux too.
 
 **The window starts servers** in the background: **New server...** starts one
-when you choose to start it now, and so does **Simulated instruments**. Such a
-server runs until it is stopped, also after the window quits. Its `.json`
-file in the runtime folder says that the window started it, with its command
-line and the folder it was started in. So **Restart**, **Update** and **Save
-and restart** work for it also after the window was closed and opened again.
-A server started in a terminal gets none of them: restart it there. A server
-of an older insthub does not say how it was started: only the window that
-started it restarts it.
+when you choose to start it now, and so does **Simulated instruments**.
+Without systemd, **Keep a server running...** starts a server file you have,
+as described below. Such a server runs until it is stopped, also after the
+window quits. Its `.json` file in the runtime folder says that the window
+started it, with its command line and the folder it was started in. So
+**Restart**, **Update** and **Save and restart** work for it also after the
+window was closed and opened again. A server started in a terminal gets none
+of them: restart it there. A server of an older insthub does not say how it
+was started: only the window that started it restarts it.
 
 **Starts with this window**, a switch on the page of such a server, has the
 window start it again each time the window opens. It is offered for a
 server that runs a `.toml` config or a `.py` script, the files `insthub
-service install` takes, so not for `insthub sim`. In **New server...**,
-**Start with this window** does the same for the server it starts. The
-window keeps the list in `~/.config/insthub/autostart.toml`, a table per
-server, named as the server, with its file and the Python to run it with:
+service install` takes, so not for `insthub sim`. In **New server...** and
+**Keep a server running...**, **Start with this window** does the same for
+the server they start. The window keeps the list in
+`~/.config/insthub/autostart.toml`, a table per server, named as the server,
+with its file and the Python to run it with:
 
 ```toml
 [lab]
@@ -153,14 +155,27 @@ file = "/home/me/lab/lab.toml"
 python = "/home/me/lab/.venv/bin/python"
 ```
 
-You may edit it by hand, for example to add a server file of your own:
-**Edit** beside it on the Settings page opens it in the window. Name each
-table as its server, the name `insthub list` shows: for a `.toml` config,
-its `[server]` name, else the file's name. The window does not start a
-config that names its server otherwise. On Windows, write paths in single
-quotes (see [Windows](#windows)). The window reads the file again with each
-look at the servers, so the switches show what it says, but it starts
-servers only when it opens.
+**A server file of your own**, a `.toml` config or a `.py` script, is added
+with **Add → Keep a server running...** where there are no systemd user
+services. (With them, it installs a service instead.) It picks the Python
+as a service does ([which Python](#keeping-a-server-running)). The name is
+the one the server takes: for a `.toml` config, its `[server]` name, else
+the file's name. It refuses another name for a `.toml` config, and the name
+of a server that runs here. A `.py` script names its server in its code, so
+the dialog shows the file's name as a guess. **Start** starts the server in
+its file's folder. With **Start with this window** on, as it is at first, it
+then adds the server to the list: a `.py` script's once it runs, under the
+name it took.
+
+You may also edit the list by hand: **Edit** beside it on the Settings page
+opens it in the window. Name each table as its server, the name `insthub
+list` shows: for a `.toml` config, its `[server]` name, else the file's
+name. The window does not start a config that names its server otherwise.
+On Windows, write paths in single quotes (see [Windows](#windows)). The
+window reads the file again with each look at the servers, so the switches
+show what it says, but it starts servers only when it opens. When a restart
+gives a listed server another name (its `[server]` name changed), the list
+follows.
 
 When the window opens (`insthub gui`, or `insthub gui --tray`), it starts the
 servers of the list once, after its first look at the servers. It starts each
@@ -178,7 +193,10 @@ the tray** on the Settings page, or **Start at login, in the tray** in the
 tray menu. The window then starts in the tray when you log in, and starts
 the servers of the list. On Windows this writes a value of the registry's
 `Run` key, which **Startup apps** in the Windows settings lists; on macOS, a
-LaunchAgent (see [where things are kept](#where-things-are-kept)).
+LaunchAgent (see [where things are kept](#where-things-are-kept)). On macOS,
+the window started at login, and each server it starts, gets the environment
+of launchd, not that of your shell. Variables set in your shell's profile,
+such as `INSTHUB_DIR` or a `PATH` a driver needs, do not reach them.
 
 What a service gives that this does not:
 
@@ -359,7 +377,9 @@ close their instruments, and then it closes its connections. The command
 waits for that, then says so. `insthub serve`, `insthub sim` and a script
 that calls `insthub.serve(...)` then end. A program that hosts a server of
 its own (a notebook, a GUI) goes on without it. **Stop** in the window does
-the same, and `client.stop()` from Python.
+the same, and `client.stop()` from Python. **Restart** and **Update** in the
+window end such a program if it still runs a few seconds later (on Windows,
+only one this window started), then start it again.
 
 Any program that can reach a server may stop it, as it may call its
 devices' commands. So the window offers **Stop** for a server on another
@@ -576,7 +596,7 @@ key of a config file and what to do when something does not work.
 
 | What | Where |
 |---|---|
-| Sockets and announcements of running servers | `$XDG_RUNTIME_DIR/insthub/` (for example `/run/user/1000/insthub/`); without `XDG_RUNTIME_DIR`, `/tmp/insthub-UID`, used only if it is your account's alone; override with `INSTHUB_DIR` |
+| Sockets and announcements of running servers | `$XDG_RUNTIME_DIR/insthub/` (for example `/run/user/1000/insthub/`); without `XDG_RUNTIME_DIR`, `insthub-UID` in the temporary folder (`/tmp/insthub-UID` on Linux, under `$TMPDIR` on macOS, `insthub-USERNAME` under `%TEMP%` on Windows), used only if it is your account's alone; override with `INSTHUB_DIR` |
 | Addresses of devices and servers on other computers | `~/.config/insthub/devices.toml`; override with `INSTHUB_DEVICES` |
 | A server's last 1000 log lines | in the server's memory; `insthub logs SERVER` reads them |
 | Your list of extension folders | `~/.config/insthub/extensions.toml`, written by `insthub ext add`; `INSTHUB_EXTENSIONS` (folders) looks only there instead |
@@ -607,20 +627,21 @@ differences: programs on one computer are connected through a local TCP port
 instead of a Unix socket, which any user of that computer can reach, and
 `insthub service` is not available.
 
-To keep servers running, let the window start them: **Starts with this
-window** on each server's page, and **Start this window at login, in the
-tray** on the Settings page (see [servers that start with the
-window](#servers-that-start-with-the-window)). Start at login writes the
-value `insthub` of `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`.
+To keep servers running, let the window start them: **Add → Keep a server
+running...** for a server file you have, **Starts with this window** on each
+server's page, and **Start this window at login, in the tray** on the
+Settings page (see [servers that start with the
+window](#servers-that-start-with-the-window)). Start at login writes a value
+of the registry's `Run` key (see [where things are kept](#where-things-are-kept)).
 It runs the window with the `pythonw.exe` next to its Python, so no console
 window opens. **Startup apps** in the Windows settings can turn it off. The
 switch then shows it off, and turning the switch on again undoes that. The
 window's own settings (its theme, its previews) are kept in the registry
 too, under `HKEY_CURRENT_USER\Software\insthub\gui`.
 
-In `autostart.toml`, write a Windows path in single quotes. In double quotes
-a backslash starts an escape, so `"C:\Users\..."` is not valid TOML, and the
-window starts none of the servers of the file.
+When you edit `autostart.toml` by hand, write a Windows path in single
+quotes. In double quotes a backslash starts an escape, so `"C:\Users\..."` is
+not valid TOML, and the window starts none of the servers of the file.
 
 ```toml
 [lab]

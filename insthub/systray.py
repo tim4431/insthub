@@ -234,7 +234,7 @@ class _Tray(QtWidgets.QSystemTrayIcon):
         self._notify.toggled.connect(lambda on: (self.settings.setValue("notify", on), _hand_back_token()))
         self._login = menu.addAction("Start at login, in the tray")
         self._login.setCheckable(True)
-        self._login.toggled.connect(lambda on: (launcher.set_autostart(on), _hand_back_token()))
+        self._login.toggled.connect(lambda on: (self.window.set_start_at_login(on), _hand_back_token()))
         menu.addSeparator()
         menu.addAction("Quit (servers keep running)").triggered.connect(lambda: self.window.quit())
 

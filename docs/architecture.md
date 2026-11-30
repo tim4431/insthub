@@ -517,7 +517,13 @@ sequenceDiagram
   Any program may ask, so a server on another computer that answers gets
   **Stop** too. A service is stopped through systemd. A server of an older
   insthub cannot be asked: on this computer it gets SIGTERM. On Windows,
-  where SIGTERM ends a program at once, only Restart sends it.
+  where SIGTERM ends a program at once, only Restart sends it. A program
+  that hosts its server goes on once the server has stopped, so Restart
+  ends it if it still runs after `ENDS_S` seconds, then starts it again.
+- **A server's name** is known once it runs. A `.py` script that **Keep a
+  server running...** started, and a listed server that a restart renamed,
+  go into `autostart.toml` under the name they registered with
+  (`Manager.listed_once_up`, matched by pid).
 
 ## Why it is built this way
 

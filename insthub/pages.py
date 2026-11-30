@@ -26,7 +26,6 @@ widgets.py draws it.
 from __future__ import annotations
 
 import json
-import shlex
 import shutil
 import subprocess
 import sys
@@ -61,6 +60,7 @@ from .inventory import (
     ago,
     autostart_file,
     clock,
+    command_line,
     device_state,
     mcp_command,
     paused_by,
@@ -1236,7 +1236,7 @@ class AgentsPage(_Page):
         head = QtWidgets.QHBoxLayout()
         head.addWidget(ui.label("Claude Code", "h2"))
         head.addStretch(1)
-        self.setup = ui.button("Set up", "check", kind="primary", tip="Runs: " + shlex.join(["claude", *self.add]),
+        self.setup = ui.button("Set up", "check", kind="primary", tip="Runs: " + command_line(["claude", *self.add]),
                                slot=lambda: self._run("Setting up insthub for Claude Code", self.add))
         self.remove = ui.button("Remove", "trash", tip="Runs: claude mcp remove --scope user insthub",
                                 slot=lambda: self._run("Removing insthub from Claude Code",
@@ -1248,7 +1248,7 @@ class AgentsPage(_Page):
         self.status.setTextFormat(Qt.TextFormat.RichText)
         box.addWidget(self.status)
         box.addWidget(ui.label("The command it runs:", "small"))
-        box.addWidget(_copyable(window, shlex.join(["claude", *self.add])))
+        box.addWidget(_copyable(window, command_line(["claude", *self.add])))
 
         other, box2 = ui.card()
         box2.addWidget(ui.label("Other agents", "h2"))
@@ -1369,7 +1369,7 @@ class SettingsPage(_Page):
         box2.addWidget(_setting("Notify me when something breaks", "A device loses its instrument, a server stops "
                                 "answering or a service fails; also when an AI agent starts.", self.notify))
         self.login = ui.Switch(launcher.autostart())
-        self.login.toggled.connect(lambda on: launcher.set_autostart(bool(on)))
+        self.login.toggled.connect(lambda on: window.set_start_at_login(bool(on)))
         self.login_row = _setting("Start this window at login, in the tray", "Runs <code>insthub gui --tray</code> "
                                   "when you log in. A server's page says whether it starts too: Starts at login "
                                   "for a service, Starts with this window for one the window started.", self.login)

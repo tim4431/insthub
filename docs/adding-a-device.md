@@ -355,9 +355,10 @@ next to the file by itself and has a **Start at login** switch. Or
 in [running servers](running-servers.md#keeping-a-server-running).
 
 Services need Linux with systemd. On Windows and macOS, the window starts the
-server instead, each time it opens: list the file in `autostart.toml` (**Edit**
-beside it on the window's Settings page), or make the server with **New
-server...** with **Start with this window** on ([servers that start with the
+server instead, each time it opens: **Add → Keep a server running...** there
+starts the file and lists it in `autostart.toml`, with **Start with this
+window** on. **New server...** does the same for a server it makes
+([servers that start with the
 window](running-servers.md#servers-that-start-with-the-window)).
 
 ## 6. Change it later
