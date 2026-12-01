@@ -41,6 +41,38 @@ def test_stale_registry_entries_are_cleaned_up(spawned):
     assert insthub.device("loopback").echo(3) == 3
 
 
+def test_a_server_s_entry_says_how_its_process_was_started(spawned, tmp_path):
+    """Its command line and the folder it was started in (also when it changes folder before it serves); and
+    that the window started it, only when its process was started with the window's mark: not a server that
+    process starts in turn (a driver's helper, a script's own `insthub sim`), which inherits its environment."""
+    spawned.start()                                                     # started by hand: no mark
+    (entry,) = registry.servers()
+    assert entry["command"] == [sys.executable, "-m", "insthub", "sim", "--name", "child"]
+    assert entry["cwd"] == os.getcwd() and entry["started_by"] is None
+    spawned.stop()
+    (tmp_path / "outer.py").write_text(
+        "import os, subprocess, sys\nimport insthub\nfrom insthub import sim\n\n"
+        "subprocess.Popen([sys.executable, '-m', 'insthub', 'sim', '--name', 'inner'])\n"
+        "os.chdir('..')\n"                                              # (as a driver may, to load its files)
+        "insthub.serve(sim.Loopback(), name='outer')\n")
+    marked = {**os.environ, insthub.server.STARTED_BY: "window"}             # as the window starts a server
+    proc = subprocess.Popen([sys.executable, "outer.py"], cwd=tmp_path, env=marked, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + 15
+        while len(registry.servers()) < 2 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        entries = {e["server"]: e for e in registry.servers()}
+        assert entries["outer"]["command"] == [sys.executable, "outer.py"]
+        assert entries["outer"]["cwd"] == str(tmp_path) and entries["outer"]["started_by"] == "window"
+        assert entries["inner"]["cwd"] == str(tmp_path) and entries["inner"]["started_by"] is None
+    finally:
+        for found in insthub.discover():
+            with insthub.connect(found["address"]) as c:
+                c.stop()
+        proc.wait(10)
+
+
 def test_two_servers_cannot_share_a_name(spawned):
     spawned.start()
     with pytest.raises(OSError, match="already running"):
@@ -121,6 +153,18 @@ def test_subscriptions_resume_after_a_server_restart(spawned):
     frame = sub.get(5)                                  # nothing was called: the client reconnected by itself
     assert frame.data.shape == (1000,) and not sub.closed
     sub.close()
+
+
+def test_a_server_asked_to_stop_ends_well_and_its_client_does_not_connect_again(spawned):
+    spawned.start()
+    client = insthub.connect(insthub.locate("scope"))
+    sub = client.scope.subscribe("ch1")
+    client.stop()
+    assert spawned.proc.wait(10) == 0                  # `insthub sim` ended, and well
+    assert sub.closed                                   # its subscription ended with it, not waiting for it
+    spawned.start()                                     # the same server again, at the same address:
+    with pytest.raises(insthub.ConnectionLost, match="was closed"):
+        client.ping()                                   # no call connects again
 
 
 def test_connecting_to_nothing():

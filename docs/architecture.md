@@ -228,21 +228,26 @@ account made it or may write to it):
       rf.json                                                   ["synth", "sa"]
 ```
 
-The `.json` file also says three things that only programs on this computer
-need, so the server never sends them over the network:
+The `.json` file also says what only programs on this computer need, so the
+server never sends it over the network:
 
 | Key | What it holds | Who reads it |
 |---|---|---|
 | `python` | the Python the server runs in | the window, to say when a device added to it needs another Python |
 | `folders` | for each device, the folders its code comes from | the window and `insthub ext list`, to find the device's [extension](design.md#how-a-device-finds-its-extension); the window and `insthub list`, to compare the version the device states with its extension's (see the `code` row) |
 | `code` | the files of the code the server loaded, each with its modification time (`st_mtime_ns`) when the server first listed it (again after `importlib.reload`): insthub's own modules, and those in its devices' folders but not in a Python environment there (a project's `.venv`) | the window and `insthub list`, to tell that the server runs older code than the disk holds (see [versions](design.md#versions)) |
+| `command` | the command line that started the server's process, with its Python by full path | the window, to know which config or script the server runs (**Edit lab.toml...**), and to start again a server it started (**Restart**) |
+| `cwd` | the folder the process was started in, where a relative path in `command` starts | the window, with `command` |
+| `started_by` | `"window"` if the manager window started the server, else `null` | the window, to offer **Restart** for a server that an earlier window started |
 
 The other keys are those of the server's hello (see [what travels on a
 connection](#what-travels-on-a-connection)): its name, pid, start time,
 addresses, devices, protocol, version and features. The server writes the
 file when it starts, again when a device is added, and again within about a
 second when its process has loaded more modules (a helper that a driver
-imports inside a command), so that `code` lists them too.
+imports inside a command), so that `code` lists them too. The `.json` file of
+an older insthub's server has no `command` and `cwd`: the window then reads
+them from `/proc`, which only Linux has.
 
 `insthub.device("synth")` asks `registry.locate`, which looks in this order:
 
@@ -322,7 +327,7 @@ of a long sweep.
 | A client program crashes. | Removes its subscriptions. Requests it had already sent still run. | Nothing. |
 | The server program crashes or is restarted. | Nothing can be done from inside. | Calls under way raise `ConnectionLost`. The next call reconnects. Subscriptions resume by themselves when the server is back. |
 | Somebody pauses the device (Pause in the window, `insthub pause`, `dev.bus.pause()`). | Refuses every call from then on, lets the command already running finish, then closes the session. Runs none of its commands, properties or periodic tasks until it is resumed. | Calls raise `DevicePaused` (a `DeviceNotConnected`) at once. `pause()` itself returns once the running command has finished. |
-| The server is stopped (Ctrl-C, or its service is stopped). | Lets the running command finish, cancels the ones still waiting, closes every instrument. | Waiting calls raise an error. |
+| The server is stopped (Ctrl-C, **Stop** in the window, `insthub stop`, `client.stop()`, or its service is stopped). | Lets the running command finish, cancels the ones still waiting, closes every instrument, then every connection. | Waiting calls raise an error. `client.stop()` returns once the instruments are closed. |
 | Something fails inside the server where no caller sees it (a periodic task, a lost instrument, a thread of the driver). | Logs it, and keeps the last 1000 log lines of its process in memory. | `insthub logs SERVER`, from any computer, or **Logs** in the window. |
 | A service's server crashes again and again. | systemd restarts it 5 s later each time, and gives up after 5 starts within 5 minutes. | The service is *failed*; `insthub service list` says how often it was restarted. |
 
@@ -357,7 +362,7 @@ survive the trip as what they were. The exact list is in the
 A connection starts with the bytes `INSTHUB1` from both sides, then the
 server's *hello*: its name, process id, devices, the protocol number, the
 insthub version it runs and its *features*. The features list what it can do
-beyond the first version of the protocol (`"pause"`, `"meta"`, `"dangerous"`, `"logs"`). A
+beyond the first version of the protocol (`"pause"`, `"meta"`, `"dangerous"`, `"logs"`, `"stop"`). A
 lab runs several insthub versions at once (servers started before a `git
 pull`, other computers), so:
 
@@ -425,7 +430,7 @@ sequenceDiagram
     participant W as worker threads<br/>inventory.Backend
     participant S as servers
     G->>W: scan(), every second
-    W->>W: the registry folder, devices.toml, systemd services
+    W->>W: the registry folder, devices.toml, systemd services, autostart.toml
     W-->>G: the servers found
     par for each server
         G->>W: probe()
@@ -491,8 +496,34 @@ sequenceDiagram
   saved, and a save writes only over the version that was read.
 - **What the window starts** (servers, the live view, UIs) runs in a session
   of its own, so it outlives the window, and writes its output to a log file
-  in the runtime folder (`inventory.spawn`). When one of them ends with an
-  error, the window shows the last lines of its log.
+  in the runtime folder (`inventory.spawn`). On Windows it runs in a process
+  group of its own instead, without a console window. When one of them ends
+  with an error, the window shows the last lines of its log. A server it
+  starts gets `INSTHUB_STARTED_BY=window` in its environment, and its `.json`
+  file says `"started_by": "window"`. Its process takes the variable out of
+  its environment when it imports insthub, so the programs it starts in turn
+  do not inherit it. A window opened later reads `command` and `cwd` there,
+  and restarts the server the same way.
+- **When the window opens**, after its first scan, it starts the servers
+  that `autostart.toml` lists, the same way, in the folder of each one's
+  file. It skips one that runs already and one whose name a service has.
+  Each scan reads the file again, for the **Starts with this window** switch
+  on their pages. The switch writes the file on a worker thread, and a scan
+  that began before the write does not undo what the switch shows.
+- **Stop** and **Restart** ask a server to stop over its connection (the
+  server call `stop`, through `Backend.stop`). The server replies, its
+  devices close their instruments, and then it closes its connections. The
+  worker thread waits for that, so the window knows when they are closed.
+  Any program may ask, so a server on another computer that answers gets
+  **Stop** too. A service is stopped through systemd. A server of an older
+  insthub cannot be asked: on this computer it gets SIGTERM. On Windows,
+  where SIGTERM ends a program at once, only Restart sends it. A program
+  that hosts its server goes on once the server has stopped, so Restart
+  ends it if it still runs after `ENDS_S` seconds, then starts it again.
+- **A server's name** is known once it runs. A `.py` script that **Keep a
+  server running...** started, and a listed server that a restart renamed,
+  go into `autostart.toml` under the name they registered with
+  (`Manager.listed_once_up`, matched by pid).
 
 ## Why it is built this way
 

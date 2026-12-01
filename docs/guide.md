@@ -390,6 +390,14 @@ in any thread (`insthub.server.keep_logs(everything=True)` does that for
 a program of your own). A server of an older insthub keeps none, and
 `logs()` raises a `BusError` that says so.
 
+**Stopping a server.** `client.stop()` stops the server, from any computer:
+its devices close their instruments, and then it closes its connections.
+It returns once they are closed, and the client is closed then too.
+`insthub serve`, `insthub sim` and `insthub.serve()` then end; a program
+that hosts a server of its own goes on without it. Any program that reaches
+a server may stop it. For a server of an older insthub, or one that has not
+stopped within 30 s (`timeout=`), it raises a `BusError` that says so.
+
 ## What can be sent
 
 Arguments, results and published data may be:
@@ -655,11 +663,20 @@ once and says what restarts (see [updating](running-servers.md#updating)).
 The window also says when it runs older insthub code itself, in its sidebar
 and on its Settings page. A service can be started, stopped, restarted and
 removed there, and **Starts at login** switched on or off; its page says how
-often systemd restarted it after a crash. A server started by hand can be
-stopped. **Logs** shows what a server logged: a service's journal, the
-output of a server the window started, or, for any other server (one
-started in a terminal, one on another computer), the last lines it keeps
-itself. **⋯ → Edit lab.toml...** changes its config
+often systemd restarted it after a crash. **Stop** stops any other server,
+also one on another computer that answers and whose insthub can be asked: it
+asks the server, which closes its instruments first (see [stopping a
+server](running-servers.md#stopping-a-server)). **Restart** does the same
+for a server the window started, then starts it again with the same command
+in the same folder, also after the window was closed and opened again. A
+server started in a terminal is restarted there. A server the window started
+from a `.toml` or `.py` file has **Starts with this window** where a service
+has **Starts at login**: when it is on, the window starts the server each
+time it opens (see [servers that start with the
+window](running-servers.md#servers-that-start-with-the-window)). **Logs** shows what a
+server logged: a service's journal, the output of a server the window
+started, or, for any other server (one started in a terminal, one on another
+computer), the last lines it keeps itself. **⋯ → Edit lab.toml...** changes its config
 file in a form: only what you change is written, the file's comments stay,
 and **Save and restart** makes the server use it. The **Add a device** tile
 after its devices opens the same form with a new device in it (for a server
@@ -687,11 +704,15 @@ files by hand:
   folder and the keys its manifest gives, and the extension's Python to run
   the server. It writes `NAME.toml`
   (in `~/.config/insthub/servers` unless you choose another folder) and starts
-  the server as a background service, or once, or not at all.
+  the server as a background service, or in the background until it is
+  stopped, or not at all. Started that way, it can also start whenever the
+  window opens (**Start with this window**).
 - **Add a device to a server...** adds an instrument to a server that runs
   from a `.toml` file (it asks which, if there are several), then restarts it.
 - **Keep a server running...** installs an existing `.toml` or `.py` server as
-  a service.
+  a service. Without systemd, the window starts it now and, with **Start with
+  this window** on, each time the window opens (see [servers that start with
+  the window](running-servers.md#servers-that-start-with-the-window)).
 - **Devices on another computer...** asks a server there which devices it has
   and lists them in `devices.toml`.
 - **Simulated instruments** starts `insthub sim`.
@@ -705,15 +726,18 @@ recipes folder and opens it in a window of its own, to write recipes in, and
 [agents](agents.md)); a connected agent is listed as "AI agent (Claude Code)"
 and counted in the sidebar. **Settings** chooses a light or dark look (or the
 desktop's) and turns the previews or the notifications off. It starts the
-window at login and puts it in the applications menu, as the tray menu and
-`insthub gui --install` do (below). It shows the files insthub uses (**Edit**
-beside `devices.toml` changes it in a window of its own, **Open** in your
-text editor) and your [extensions](#extensions): where each was found, and
-what is wrong with one that cannot be used. **Add folder...** and **Remove**
-change your list of them.
+window at login, as the tray menu does, and on Linux puts it in the
+applications menu, as `insthub gui --install` does (below). It shows the
+files insthub uses (**Edit** beside `devices.toml` and `autostart.toml`
+changes it in a window of its own, **Open** in your text editor) and your
+[extensions](#extensions): where each was found, and what is wrong with one
+that cannot be used. **Add folder...** and **Remove** change your list of
+them.
 
 The window is an ordinary client: it needs only Qt, never waits for a server,
-and can be closed and reopened at any time without affecting anything.
+and can be closed and reopened at any time. Closing it leaves the servers
+running, and opening it starts only those of `autostart.toml` that do not
+run.
 
 Closing the window does not stop it: it goes on watching from an icon in the
 tray (the top bar). Its lower-right node is a status light: green while all is
@@ -724,9 +748,10 @@ instrument, a server stops answering or a service fails, a notification says
 so; click it to see what broke. A notification also says when an AI agent
 starts using the instruments. The tray menu can turn notifications off, and
 **Start at login** starts the window in the tray each time you log in
-(`insthub gui --tray`). Starting `insthub gui` while it already runs brings up
-the window that is there. Desktops without a tray (GNOME without its
-AppIndicator extension) close the window as usual.
+(`insthub gui --tray`), on Linux, Windows and macOS. It then starts the
+servers whose **Starts with this window** is on. Starting `insthub gui`
+while it already runs brings up the window that is there. Desktops without
+a tray (GNOME without its AppIndicator extension) close the window as usual.
 
 To start it from an icon instead of a terminal, run once:
 
@@ -747,7 +772,7 @@ VS Code does, and underlines what is wrong.
 | What | Where |
 |---|---|
 | a recipe's code: the lines of its function, numbered as in its file | open the recipe, on the **Recipes** page or the **Recipes** tab of a device's page |
-| all of a file, in a window of its own: a file of recipes, a server's config (its `.toml`, or its `.py`), `devices.toml` | **Open file** on an open recipe, **Open its file** in a recipe tile's **...** menu, or the file's name above its recipes; **New recipe file...** on the **Recipes** page; **⋯ → Open lab.toml as text** on a server's page; **Edit** beside `devices.toml` in **Settings** |
+| all of a file, in a window of its own: a file of recipes, a server's config (its `.toml`, or its `.py`), `devices.toml`, `autostart.toml` | **Open file** on an open recipe, **Open its file** in a recipe tile's **...** menu, or the file's name above its recipes; **New recipe file...** on the **Recipes** page; **⋯ → Open lab.toml as text** on a server's page; **Edit** beside `devices.toml` or `autostart.toml` in **Settings** |
 | the keys of a device that have no field of their own (**more keys**), and the file as it will be, read-only | the New server and **Edit lab.toml...** form |
 | a command's arguments | the **Commands** tab of a device's page (completions only, no colours) |
 
@@ -1349,6 +1374,8 @@ insthub list [--json]                          servers and devices on this compu
 insthub states [DEVICE ...] [--json]           what every device is like now (to save next to a data file);
                                                with -a, one server's; exit code 1 if what you asked for is missing
 insthub logs SERVER [-n N] [--level L] [-f]    what a server logged, from any computer; -f follows it
+insthub stop SERVER                            stop a server, from any computer, and wait until its
+                                               instruments are closed
 insthub info DEVICE                            commands, properties, streams, status; units, limits, choices,
                                                what is dangerous, and whether it is simulated
 insthub call DEVICE COMMAND [ARG ...] [KEY=VALUE ...] [--save FILE]

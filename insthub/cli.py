@@ -9,6 +9,8 @@
                                                   or every device, could not be read
     insthub logs SERVER [-n N] [--level L] [-f]    what a server logged (its last records; -f: follow it),
                                                   from any computer; SERVER may also be one of its devices
+    insthub stop SERVER                            stop a server, here or on another computer, and wait until
+                                                  its devices have closed their instruments
     insthub info DEVICE                            its commands, properties and streams: units, limits, choices,
                                                   what is dangerous, and whether it is simulated
     insthub call DEVICE COMMAND [ARG ...] [KEY=VALUE ...] [--save FILE]
@@ -268,7 +270,7 @@ def _server_address(args) -> str:
         return args.address
     if not args.server:
         raise BusError("name a server (insthub list shows them), or give its address before the command: "
-                       "insthub -a tcp://HOST:PORT logs")
+                       f"insthub -a tcp://HOST:PORT {args.cmd}")
     here = insthub.discover()
     for info in here:
         if info["server"] == args.server:
@@ -316,6 +318,32 @@ def _cmd_logs(args) -> int:
                 last = records[-1]["seq"]
     except KeyboardInterrupt:
         pass
+    return 0
+
+
+def _cmd_stop(args) -> int:
+    import os
+    import signal
+
+    import insthub
+
+    from . import registry
+    from .errors import BusError
+
+    client = insthub.connect(_server_address(args))
+    hello = client.hello
+    if args.server and not args.address and hello["server"] != args.server:  # a device's name: its server hosts more
+        client.close()
+        raise BusError(f"{args.server} is a device of the server {hello['server']}, which hosts "
+                       f"{', '.join(hello.get('devices', ()))}: to stop them all, insthub stop {hello['server']}")
+    here = registry.identity(hello) in {registry.identity(entry) for entry in registry.servers()}
+    if not client.supports("stop") and here and os.name == "posix":  # an older insthub, on this computer
+        client.close()
+        os.kill(hello["pid"], signal.SIGTERM)
+        print(f"{hello['server']} runs an older insthub: sent it SIGTERM, so it closes its instruments and ends")
+        return 0
+    client.stop()  # (it says why it cannot, for an older insthub elsewhere)
+    print(f"{hello['server']} stopped: its devices have closed their instruments")
     return 0
 
 
@@ -1035,6 +1063,10 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--level", default="INFO", help="DEBUG, INFO (default), WARNING, ERROR or CRITICAL")
     s.add_argument("-f", "--follow", action="store_true", help="go on showing what it logs, until Ctrl-C")
     s.set_defaults(fn=_cmd_logs)
+    s = sub.add_parser("stop", help="stop a server, here or on another computer (its devices close their "
+                                    "instruments first)")
+    s.add_argument("server", nargs="?", help="a server's name, as insthub list shows it (or -a ADDRESS)")
+    s.set_defaults(fn=_cmd_stop)
     s = sub.add_parser("info", help="commands, properties and streams of a device, with units, limits, "
                                     "choices and what is dangerous")
     s.add_argument("device")

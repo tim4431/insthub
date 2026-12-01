@@ -14,24 +14,26 @@ how each one is reached, and the controls to look after them and set them up.
     Servers      a card per server: running here, installed as a service, or on another
                  computer (devices.toml)
     a server     its process, addresses, service, devices and the programs connected to it.
-                 Start / Stop / Restart / Update / Logs / Remove; Starts at login; Edit its config
+                 Start / Stop / Restart / Update / Logs / Remove; Starts at login (a service) or
+                 Starts with this window (one the window started); Edit its config
                  (forms.ServerDialog, which changes the file in place, comments kept).
                  Update (and Update all, on Servers) loads new code: service.update for a
                  service, a restart for a server the window started.
     Recipes      every recipe (recipes.py), a tile each in a section per file, with a search;
                  one opened: a control per parameter, its code (to change: Save; Run saves
                  first), Run and Stop, what it printed.  New recipe file...
-    a file       a recipes file, a server's config, devices.toml in a window of its own, to
-                 read and change all of it (file_window.FileEditor, one per file: edit_file).  The
-                 window asks before it leaves code with edits not saved (ask_unsaved), or
-                 quits; hidden in the tray, it keeps them
+    a file       a recipes file, a server's config, devices.toml or autostart.toml in a window
+                 of its own, to read and change all of it (file_window.FileEditor, one per
+                 file: edit_file).  The window asks before it leaves code with edits not saved
+                 (ask_unsaved), or quits; hidden in the tray, it keeps them
     AI agents    giving Claude Code or another agent the instruments; which are connected
     Settings     appearance, previews, notifications, start at login, the files insthub uses,
                  your extensions (folders added and removed; what is wrong with each), and
                  whether this window runs older insthub code than the disk holds
     Add          a new server (its config file is written for you; the driver list offers
-                 the devices of your extensions), a server file to keep
-                 running as a service (at login or not), devices on another computer
+                 the devices of your extensions), a server file to keep running (a service, at
+                 login or not; without systemd, started by the window now and whenever it
+                 opens), devices on another computer
 
 It is made of four layers, each knowing only the ones below it:
 
@@ -48,10 +50,12 @@ the stream's last frame (`$latest`), so watching does not make an instrument
 acquire.  Live plots open as a separate `insthub view` process, and a device's
 UIs (from its extension's manifest) as programs run with the extension's Python:
 the window never imports an extension's code.  Their output goes to log files,
-shown when one fails.  A recipe is read from its file without running it, and
-runs in a process of its own (recipes.start), stopped if the window quits for
-good.  `insthub gui --install` adds the window to the applications menu (see
-launcher.py).
+shown when one fails.  When the window opens, it starts the servers your
+autostart.toml lists (inventory.autostart_servers) that do not run yet.  A
+recipe is read from its file without running it, and runs in a process of its
+own (recipes.start), stopped if the window quits for good.  `insthub gui
+--install` adds the window to the applications menu, and Start at login starts
+it in the tray when you log in, on every OS (see launcher.py).
 """
 from __future__ import annotations
 
@@ -61,6 +65,8 @@ import logging
 import math
 import os
 import queue
+import signal
+import subprocess
 import sys
 import threading
 import time
@@ -94,22 +100,27 @@ from .inventory import (
     GOOD,
     PREVIEW_LIMIT,
     Backend,
+    Launched,
     Server,
+    add_autostart,
+    autostart_command,
+    autostart_file,
     clock,
     device_state,
     elements,
     paused_by,
     paused_here,
     preview_stream,
+    remove_autostart,
     server_log,
     server_state,
     spawn,
     tail,
-    terminate,
     toml_config,
     ui_log,
 )
 from .qt import BINDING, QAction, QtCore, QtGui, QtWidgets, application, deliver, run
+from .server import STARTED_BY
 
 REFRESH_MS = 1000
 HIDDEN_REFRESH_MS = 3000  #: while only the tray icon is watching
@@ -117,6 +128,9 @@ HISTORY = 90  #: the values the preview of a number remembers
 UIS_FRESH = 30.0  #: seconds what a device's extension offers is believed before it is looked up again
 RECIPES_FRESH = 3.0  #: seconds the recipes read from their files are believed (reading again is cheap)
 STARTED_MS = 800  #: after a server is started here, the next look for it, sooner than the timer's
+#: Seconds a server the window started may take to end once it has stopped (Restart, Update): a
+#: program that hosts its server goes on, and is then ended, as SIGTERM ended it
+ENDS_S = 5.0
 
 _ORIGIN_ORDER = {"local": 0, "service": 1, "remote": 2}
 Qt = QtCore.Qt
@@ -144,6 +158,12 @@ def _qimage(a: np.ndarray) -> QtGui.QImage:
     else:
         image = QtGui.QImage(a.tobytes(), w, h, 3 * w, QtGui.QImage.Format.Format_RGB888)
     return image.copy()  # its own pixels: the bytes above are gone after this
+
+
+def _spawn_server(command: list[str], name: str, cwd: str | Path | None) -> Launched:
+    """Start a server in the background (spawn), its output in its log, marked as started by the window
+    (server.STARTED_BY): its registry entry says so, and a window opened later can restart it too."""
+    return spawn(command, server_log(name), name, cwd, env={**os.environ, STARTED_BY: "window"})
 
 
 def _front(window: QtWidgets.QWidget, activate: bool = True) -> None:
@@ -256,6 +276,15 @@ class Manager(QtWidgets.QMainWindow):
         self._logs: dict[str, pages.LogDialog] = {}
         self._detail: tuple | None = None  # ("device", key, name) or ("server", key) while one is shown, else None
         self.login_pending: dict[str, bool] = {}  # service -> the Starts at login asked, until it is done
+        self.autostart: dict[str, dict] = {}  # the servers autostart.toml lists, as the last scan read it
+        self.autostart_pending: dict[str, bool] = {}  # server -> the Starts with this window asked, until written
+        self._autostart_error: str | None = None  # autostart.toml cannot be read
+        self._autostart_writes = 0  # how many times the window changed autostart.toml (see _on_scan)
+        self._not_started: dict[str, str] = {}  # server -> why the window did not start it when it opened
+        # a server just started (by pid) that autostart.toml is to list under the name it takes, once a scan
+        # sees it (a .py script's code gives it; a restart may rename a config): (the name it is listed
+        # under now, or None; its file; its Python)
+        self.listed_once_up: dict[int, tuple] = {}
         self.restarting: dict[str, dict] = {}  # server key -> a restart under way (see _restarting)
         self.outdated_here: list[str] = []  # why this window runs older insthub code (extensions.outdated_here)
         self._follow: tuple | None = None  # (server key, device or None): the page to show again once its restart is over
@@ -324,9 +353,8 @@ class Manager(QtWidgets.QMainWindow):
              "writes the config file and starts the server")
         item(menu, "chip", "Add a device to a server...", self.add_device_dialog, "Another instrument in a server "
              "that runs from a .toml config: written into it, then the server restarts")
-        self.add_service = item(menu, "servers", "Keep a server running...", self.add_service_dialog, "Run an "
-                                "existing .toml config or .py server in the background, at login or only when you "
-                                "start it (systemd user service)")
+        self.add_service = item(menu, "servers", "Keep a server running...", self.add_service_dialog,
+                                enabled=False)  # (until the first scan says whether there is systemd: _on_scan)
         item(menu, "globe", "Devices on another computer...", self.remote_dialog, "Ask a server on another computer "
              "which devices it has and list them in devices.toml")
         menu.addSeparator()
@@ -334,8 +362,8 @@ class Manager(QtWidgets.QMainWindow):
                             "a generator, a camera and a spectrum analyzer, without hardware")
 
     def add_button(self) -> QtWidgets.QPushButton:
-        button = ui.button("Add", "plus", kind="primary", tip="A new server, a background service, or devices on "
-                           "another computer")
+        button = ui.button("Add", "plus", kind="primary", tip="A new server, a server file to keep running, or "
+                           "devices on another computer")
         button.setMenu(self.add_menu)
         return button
 
@@ -555,16 +583,21 @@ class Manager(QtWidgets.QMainWindow):
 
     def _scan(self) -> dict:
         """(On a worker) the servers and services, and why this window runs older code, if it does
-        (the first look notes the times of its code: see extensions.outdated_here)."""
-        return {**self.backend.scan(), "here": extensions.outdated_here()}
+        (the first look notes the times of its code: see extensions.outdated_here); also how many
+        times the window had changed autostart.toml when it began."""
+        writes = self._autostart_writes
+        return {**self.backend.scan(), "here": extensions.outdated_here(), "writes": writes}
 
     def _on_scan_failed(self, exc) -> None:
         self._scanning = False
         self._report(exc)
 
     def _on_scan(self, found: dict) -> None:
+        first = not self._scanned
         self._scanning, self._scanned = False, True
         self._remote_error = found["remote_error"]
+        if found["writes"] == self._autostart_writes:  # (else the window has changed it since it was read)
+            self.autostart, self._autostart_error = found["autostart"], found["autostart_error"]
         if found["here"] != self.outdated_here:
             self.outdated_here = found["here"]
             self.settings_page.show_outdated(self.outdated_here)
@@ -605,13 +638,65 @@ class Manager(QtWidgets.QMainWindow):
             if old.address and (key not in fresh or fresh[key].address != old.address):
                 self._forget_address(old.address)
         self.servers = fresh
-        self.add_service.setEnabled(self._systemd)
+        self.add_service.setEnabled(True)
+        self.add_service.setToolTip(  # (forms.ServiceDialog: a service, or else the window starts it)
+            "Run an existing .toml config or .py server in the background, at login or only when you start it "
+            "(systemd user service)" if self._systemd else "Run an existing .toml config or .py server in the "
+            "background, now and whenever this window opens")
         self.add_sim.setEnabled(not any(s.name == "sim" for s in fresh.values() if s.origin == "local"))
+        running = {p.pid for p in self._spawned if p.running}
+        self.listed_once_up = {pid: v for pid, v in self.listed_once_up.items() if pid in running}
+        for s in fresh.values():  # listed under the name it took, once it runs
+            listing = self.listed_once_up.pop(s.pid, None) if s.origin == "local" else None
+            if listing is not None and listing[0] != s.name:
+                self.set_with_window(s.name, True, *listing[1:], instead_of=listing[0])
         self.render()
         self._watch_health()
         for s in fresh.values():
             if s.address and not s.probing and s.origin != "service":
                 self._probe(s)
+        if first:
+            self._start_listed()
+
+    def _start_listed(self) -> None:
+        """Start the servers autostart.toml lists, once, after the window's first scan: each one that
+        does not run here (one left running when a window quit does) and whose name no service has
+        (the service owns it).  One that cannot be started (its file is gone) is said, also on the
+        Servers page, and stays listed.  From a file that cannot be read, none is started."""
+        if self._autostart_error:
+            self.say(f"{self._autostart_error}; no server was started from it", 15000)
+            return
+        taken = {s.name for s in self.servers.values() if s.origin == "local"} | \
+            {s.service["name"] for s in self.servers.values() if s.service}
+        listed = {name: entry for name, entry in self.autostart.items() if name not in taken}
+
+        def commands():  # (on a worker: it looks at the files) what starts each one, and where; what cannot
+            ready, problems = {}, {}
+            for name, entry in listed.items():
+                try:
+                    ready[name] = autostart_command(name, entry)
+                except BusError as e:
+                    problems[name] = f"{name} was not started: {e}"
+            return ready, problems
+
+        def start(found):
+            ready, self._not_started = found
+            for name, (command, cwd) in ready.items():
+                self.start_server(command, name, cwd)
+            if self._not_started:
+                self.say("; ".join(self._not_started.values()), 15000)
+                self.render()
+
+        if listed:
+            self.submit(self.actions, commands, start)
+
+    @property
+    def autostart_problems(self) -> list[str]:
+        """What is wrong with autostart.toml: why it cannot be read (as the last scan found), and why a
+        server it lists was not started when the window opened, while it is listed and does not run."""
+        running = {s.name for s in self.servers.values() if s.origin == "local"}
+        said = [why for name, why in self._not_started.items() if name in self.autostart and name not in running]
+        return [self._autostart_error, *said] if self._autostart_error else said
 
     def _forget_address(self, address: str) -> None:
         """Close the connection to an address no card shows any more, and forget its devices' UIs."""
@@ -896,13 +981,13 @@ class Manager(QtWidgets.QMainWindow):
         running, u = s.origin == "local", s.service
         if u and not running:
             item(menu, "start", "Start", lambda: self.service_action(s, "start"))
-        if running and (u or self.started_here(s.pid)):  # a service, or a server this window started
+        if running and (u or self.started_here(s)):  # a service, or a server the window started
             item(menu, "refresh", "Restart", lambda: self.restart_server(s, ask=True))
         if self.update_plan(s):
             item(menu, "up", "Update", lambda: self.update_servers([s]))
         if u and running:
             item(menu, "stop", "Stop", lambda: self.service_action(s, "stop"))
-        elif running and s.pid and s.pid != os.getpid():
+        elif self.stoppable(s):
             item(menu, "stop", "Stop", lambda: self.stop_server(s))
         if self.log_source(s):
             item(menu, "logs", "Logs", lambda: self.show_logs(s))
@@ -1195,14 +1280,30 @@ class Manager(QtWidgets.QMainWindow):
             return
         self.say(f"Opening {what}...", 4000)
 
+    def stoppable(self, s: Server) -> bool:
+        """Whether Stop asks the server itself (stop_server): one running on this computer that is not
+        a service (systemd stops that) and not inside this window; or one on another computer that
+        answers and can be asked (its insthub has the server call "stop")."""
+        if s.origin == "local":
+            return not s.service and bool(s.pid) and s.pid != os.getpid()
+        return s.origin == "remote" and s.supports("stop")
+
     def stop_server(self, s: Server) -> None:
+        """Stop, for a server that stoppable() allows: once confirmed, it is asked to stop on a worker
+        (Backend.stop), which returns once its devices have closed their instruments."""
+        elsewhere = s.origin == "remote"
+        where = f" on another computer ({s.address})" if elsewhere else ""
+        if elsewhere:
+            again = "Nothing on this computer can start it again."
+        elif s.name in self.autostart:
+            again = f"It starts again the next time this window opens ({autostart_file().name} lists it)."
+        else:
+            again = "It is not a service, so nothing starts it again by itself."
         if not self.confirm(f"Stop {s.name}?",
-                            f"Stop the server “{s.name}”?\n\nIts devices close their instruments, and programs "
-                            "using them get errors until it runs again. It is not a service, so nothing starts it "
-                            "again by itself.", "Stop"):
+                            f"Stop the server “{s.name}”{where}?\n\nIts devices close their instruments, and "
+                            f"programs using them get errors until it runs again. {again}", "Stop"):
             return
-        pid = s.pid
-        self.act(f"Stopping {s.name}", lambda: terminate(pid), f"{s.name}: asked to stop")
+        self.act(f"Stopping {s.name}", lambda: self.backend.stop(s), f"{s.name} stopped")
 
     def service_action(self, s: Server, what: str) -> None:
         name = s.service["name"]
@@ -1234,17 +1335,17 @@ class Manager(QtWidgets.QMainWindow):
 
     def log_source(self, s: Server) -> tuple | None:
         """Where a server's log is, as (key, title, load: what reads it, on a worker thread): its
-        service's journal, else the output of a server this window started, else what the server
+        service's journal, else the output of a server the window started, else what the server
         keeps of its own log (the server call "logs": for one started in a terminal, a program that
         hosts its own, one on another computer).  None for a server whose insthub is too old for it."""
         if s.service:
             name = s.service["name"]
             return name, f"{service.PREFIX}{name}: log", lambda: service.journal(name, 500)
         path = server_log(s.name)
-        if s.origin == "local" and path.is_file():
+        if s.origin == "local" and self.started_here(s) and path.is_file():  # (not an earlier server's of that name)
             return str(path), f"{s.name}: output", lambda: tail(path)
         address = s.address
-        if address and "logs" in ((s.probe or {}).get("info") or {}).get("features", ()):
+        if address and s.supports("logs"):
             return (f"logs:{address}", f"{s.name}: log",
                     lambda: log_text(self.backend.client(address).logs(500)))
         return None
@@ -1261,26 +1362,28 @@ class Manager(QtWidgets.QMainWindow):
         dialog.raise_()
         dialog.reload()
 
-    def start_server(self, command: list[str], name: str, cwd: str | Path | None = None) -> None:
-        """Start a server in the background (it outlives the window; Stop on its page ends it)."""
+    def start_server(self, command: list[str], name: str, cwd: str | Path | None = None) -> Launched | None:
+        """Start a server in the background (it outlives the window; Stop on its page ends it).  None
+        if it cannot be started (said)."""
         try:
-            proc = spawn(command, server_log(name), name, cwd)
+            proc = _spawn_server(command, name, cwd)
         except OSError as e:
             QtWidgets.QMessageBox.warning(self, "insthub", f"Cannot start {name}.\n\n{e}")
-            return
+            return None
         self._spawned.append(proc)
         self.say(f"Starting {name}...", 4000)
         QtCore.QTimer.singleShot(STARTED_MS, self.refresh)
+        return proc
 
     def restart_server(self, s: Server, after: str = "", ask: bool = False, name: str | None = None) -> None:
-        """Start a server again, to use a changed config: its service, or one this window started.
-        `ask`: confirm first (a click on Restart; not after Save, which asked already)."""
+        """Start a server again, to use a changed config: its service, or one the window started (this
+        one, or an earlier one: started_here).  `ask`: confirm first (a click on Restart; not after
+        Save, which asked already)."""
         done = f"{after}; " if after else ""
         if s.key in self.restarting:
             self.say(f"{s.name} is restarting", 4000)
             return
-        proc = next((p for p in self._spawned if p.pid == s.pid and p.running), None)
-        if not s.service and proc is None:
+        if not (s.service or self.started_here(s)):
             self.say(f"{done}restart {s.name} where you started it, to use the changes", 8000)
             return
         if ask and not self.confirm(f"Restart {s.name}?", f"Restart {s.name}?\n\nPrograms using it get an error "
@@ -1302,16 +1405,38 @@ class Manager(QtWidgets.QMainWindow):
             self.act(f"{'Restarting' if what == 'restart' else 'Starting'} {service.PREFIX}{name}", run,
                      f"{done}{service.PREFIX}{name} {what}ed", after=lambda: over() if failed else None)
             return
-        command, name, cwd = list(proc.process.args), name or s.name, proc.cwd
-        proc.quiet = True  # (its end is not news)
+        proc = next((p for p in self._spawned if p.pid == s.pid and p.running), None)
+        if proc is not None:
+            command, cwd = list(proc.process.args), proc.cwd
+            proc.quiet = True  # (its end is not news)
+        else:  # an earlier window started it: as its registry entry says
+            command, cwd = s.entry["command"], s.entry["cwd"]
+        name, asked = name or s.name, s.supports("stop")
 
         def stop_and_start():  # all on the worker: if the window is quit meanwhile, the server still starts
-            proc.process.terminate()  # SIGTERM: the server closes its instruments, then ends
-            proc.process.wait(30)
-            return spawn(command, server_log(name), name, cwd)
+            if asked:
+                self.backend.stop(s)  # it closes its instruments, then ends (a program that hosts it goes on)
+            else:  # its Python holds an older insthub: SIGTERM (which on Windows ends it at once)
+                proc.process.terminate()  # (an older insthub writes no mark: only this window can have started it)
+            if proc is not None:  # this window's child: waited for, and ended if it goes on
+                try:
+                    proc.process.wait(ENDS_S)
+                except subprocess.TimeoutExpired:
+                    proc.process.terminate()
+                    proc.process.wait(30)
+            elif os.name == "posix":  # one an earlier window started: watched by its pid (Windows has no safe way)
+                end = time.monotonic() + ENDS_S
+                while registry._alive(s.pid) and time.monotonic() < end:
+                    time.sleep(0.1)
+                if registry._alive(s.pid):
+                    os.kill(s.pid, signal.SIGTERM)
+            return _spawn_server(command, name, cwd)
 
         def started(new):
             self._spawned.append(new)
+            if s.name in self.autostart:  # listed: under the name it takes now (Save and restart may rename it)
+                entry = self.autostart[s.name]
+                self.listed_once_up[new.pid] = (s.name, entry["file"], entry["python"])
             mark["proc"] = new
             self.say(f"{done}{name} restarted", 5000)
             QtCore.QTimer.singleShot(STARTED_MS, self.refresh)
@@ -1342,17 +1467,17 @@ class Manager(QtWidgets.QMainWindow):
     def update_plan(self, s: Server) -> list[str]:
         """What Update does for a server, as steps of service.plan: for a service, what that rule says
         (its unit written anew when it is stale; a restart when it runs and its unit or its code
-        changed); for a server this window started that runs older code, a restart; else nothing (a
-        server started in a terminal is restarted there)."""
+        changed); for a server the window started (started_here) that runs older code, a restart; else
+        nothing (a server started in a terminal is restarted there)."""
         if s.service:
             return service.plan(s.service, s.outdated)
-        return ["restart"] if s.outdated and s.origin == "local" and self.started_here(s.pid) else []
+        return ["restart"] if s.outdated and self.started_here(s) else []
 
     def update_servers(self, servers: list[Server]) -> None:
         """Update on a server's page or card, and Update all on the Servers page: after one question
         that lists what each server gets (what restarts, and what is old about a unit written anew), a
         service is brought up to date by service.update on a worker (which looks again and decides by
-        the same rule), and a server this window started is restarted as Restart does."""
+        the same rule), and a server the window started is restarted as Restart does."""
         plans = [(s, steps) for s in servers if (steps := self.update_plan(s)) and s.key not in self.restarting]
         if not plans:
             return
@@ -1427,6 +1552,28 @@ class Manager(QtWidgets.QMainWindow):
                  f"{service.PREFIX}{name} " + ("starts at every login" if on else "no longer starts at login"),
                  after=after)
 
+    def set_with_window(self, name: str, on: bool, file: str | Path | None = None,
+                        python: str | Path | None = None, instead_of: str | None = None) -> None:
+        """Start a server whenever the window opens (autostart.toml lists it, with the `file` it runs and
+        its `python`), or no longer.  `instead_of`: the name it was listed under, taken off the list (it
+        took another: listed_once_up).  What its switch shows meanwhile is in autostart_pending."""
+        if name in self.autostart_pending:  # the last change is not written yet
+            return
+        self.autostart_pending[name] = on
+        self.render()  # (its switch: now, not at the next refresh, so that a second click waits)
+
+        def written(listed):  # the list as written, shown at once (a scan begun before it read the file as it was)
+            self.autostart, self._autostart_writes = listed, self._autostart_writes + 1
+            return f"{name} starts whenever this window opens" if on else f"{name} no longer starts with this window"
+
+        def change():
+            if instead_of is not None:
+                remove_autostart(instead_of)
+            return add_autostart(name, file, python) if on else remove_autostart(name)
+
+        self.act(f"{'Adding' if on else 'Removing'} {name} {'to' if on else 'from'} {autostart_file().name}",
+                 change, written, after=lambda: (self.autostart_pending.pop(name, None), self.render()))
+
     def add_device_dialog(self) -> None:
         """Add a device to a server that runs from a .toml config (which one, if there are several)."""
         editable = [(s, f) for s in self._ordered() if (f := toml_config(s)) is not None]
@@ -1481,9 +1628,12 @@ class Manager(QtWidgets.QMainWindow):
             window.go_to(line)
         return window
 
-    def started_here(self, pid: int | None) -> bool:
-        """Whether this window started that process (and it still runs)."""
-        return pid is not None and any(p.pid == pid and p.running for p in self._spawned)
+    def started_here(self, s: Server) -> bool:
+        """Whether the window started that server, so that it can start it again: this window (and it
+        still runs), or an earlier one, as the server's registry entry says, with its command line."""
+        entry = s.entry or {}
+        return (s.pid is not None and any(p.pid == s.pid and p.running for p in self._spawned)) or \
+            (entry.get("started_by") == "window" and bool(entry.get("command")))
 
     def start_simulator(self) -> None:
         self.start_server([sys.executable, "-m", "insthub", "sim"], "sim")
@@ -1506,6 +1656,16 @@ class Manager(QtWidgets.QMainWindow):
                 self.open_server(select[1])
             else:
                 self.open_device(select[1], select[2])
+
+    def set_start_at_login(self, on: bool) -> None:
+        """Start this window at login, in the tray, or no longer: the switch on Settings and the tray's
+        item.  If that cannot be written (a folder of another user's), said, and both show what is so
+        (the tray's at the next look)."""
+        try:
+            launcher.set_autostart(on)
+        except OSError as e:
+            self.say(f"Cannot change whether this window starts at login: {e}", 10000)
+            self.settings_page.login.set_quietly(launcher.autostart())
 
     def _watch_health(self) -> None:
         """Keep the tray up to date, and say so when something that worked breaks."""

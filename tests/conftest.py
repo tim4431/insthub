@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import subprocess
@@ -22,11 +23,13 @@ pytest.register_assert_rewrite("qt_helpers")
 def _isolated_bus(tmp_path_factory, monkeypatch):
     """Each test gets its own runtime directory: no interference with real servers.  Of the
     extensions, only insthub's own: not those this computer's user, services and servers have.
-    Your recipes: a folder of the test's own, which does not exist until a test writes in it."""
+    Your recipes folder and your autostart.toml (the servers the window starts when it opens): the
+    test's own, which do not exist until a test writes them."""
     path = tmp_path_factory.mktemp("bus")
     monkeypatch.setenv("INSTHUB_DIR", str(path))
     monkeypatch.setenv("INSTHUB_DEVICES", str(path / "devices.toml"))
     monkeypatch.setenv("INSTHUB_EXTENSIONS", "none")
+    monkeypatch.setenv("INSTHUB_AUTOSTART", str(path / "autostart.toml"))
     monkeypatch.setenv("INSTHUB_RECIPES", str(path / "recipes"))
     insthub.registry._remote_seen[0] = float("-inf")  # what servers on other computers said: asked again
     yield
@@ -104,6 +107,34 @@ def spawned():
     child.stop()
 
 
+@pytest.fixture
+def far(tmp_path):
+    """A server "on another computer" (`python -m insthub sim --name far`): it announces itself in a
+    folder this test's programs do not look in, so it is reached only through its TCP address, which
+    the fixture gives."""
+    elsewhere = tmp_path / "elsewhere"
+    proc = subprocess.Popen([sys.executable, "-m", "insthub", "sim", "--name", "far", "--tcp", "0"],
+                            env={**os.environ, "INSTHUB_DIR": str(elsewhere)}, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+
+    def address():
+        try:
+            entry = json.loads((elsewhere / "far.json").read_text())
+        except (OSError, ValueError):
+            return None
+        return next((a for a in entry["addresses"] if a.startswith("tcp://")), None)
+
+    end = time.monotonic() + 10
+    try:
+        while address() is None:
+            assert time.monotonic() < end and proc.poll() is None, "the far server did not come up"
+            time.sleep(0.02)
+        yield address()
+    finally:
+        proc.terminate()
+        proc.wait(10)
+
+
 # ---------------------------------------------------------------- the window's tests (they import Qt)
 # A test module without Qt never asks for these, so each imports what it needs only when it runs.
 @pytest.fixture
@@ -127,15 +158,23 @@ def qt_app():
 
 
 @pytest.fixture
-def qt_settings(tmp_path):
-    """Qt settings (theme, tray choices) in a temporary folder, not the user's."""
+def qt_settings(tmp_path, monkeypatch):
+    """Qt settings (theme, tray choices) in a temporary folder, not the user's: an .ini file there on
+    every OS (QSettings("insthub", "gui") keeps them in the registry on Windows and in ~/Library on
+    macOS, which no path set moves)."""
     from insthub import qt
 
     settings, paths = qt.QtCore.QSettings, qt.QtCore.QStandardPaths
-    settings.setPath(settings.Format.NativeFormat, settings.Scope.UserScope, str(tmp_path / "settings"))
+    ini, user = settings.Format.IniFormat, settings.Scope.UserScope
+
+    class Kept(settings):
+        def __init__(self, organization, application):
+            super().__init__(ini, user, organization, application)
+
+    settings.setPath(ini, user, str(tmp_path / "settings"))
+    monkeypatch.setattr(qt.QtCore, "QSettings", Kept)
     yield
-    settings.setPath(settings.Format.NativeFormat, settings.Scope.UserScope,
-                     str(paths.writableLocation(paths.StandardLocation.ConfigLocation)))
+    settings.setPath(ini, user, str(paths.writableLocation(paths.StandardLocation.ConfigLocation)))
 
 
 @pytest.fixture

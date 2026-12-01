@@ -4,9 +4,11 @@ import json
 import os
 import shlex
 import stat
+import subprocess
 import sys
 import textwrap
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -749,6 +751,23 @@ def test_a_program_started_in_the_background_says_why_it_failed(tmp_path):
                       "os.abort()", "crashed")                           # as Qt does when it cannot show a window
     assert crashed.failure(wait=20) == "qt.qpa.plugin: Could not load the Qt platform plugin"
     assert started("import os; os.abort()", "aborted").failure(wait=20) == "ended by SIGABRT"  # it said nothing
+
+
+def test_a_program_started_in_the_background_on_windows_has_no_console_of_its_own(tmp_path, monkeypatch):
+    from insthub import inventory
+
+    started = []
+    monkeypatch.setattr(subprocess, "Popen", lambda command, **kwargs: started.append(kwargs))
+    # On each OS as inventory sees it (os.name itself would make pathlib refuse this computer's paths):
+    monkeypatch.setattr(inventory, "os", types.SimpleNamespace(name="posix", environ=os.environ))
+    inventory.spawn(["insthub", "sim"], tmp_path / "sim.log", "sim")         # a session of its own
+    monkeypatch.setattr(inventory, "os", types.SimpleNamespace(name="nt", environ=os.environ))
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    monkeypatch.setattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, raising=False)
+    inventory.spawn(["insthub", "sim"], tmp_path / "sim.log", "sim")
+    posix, windows = started
+    assert posix["start_new_session"] and "creationflags" not in posix
+    assert windows["creationflags"] == 0x08000000 | 0x200 and "start_new_session" not in windows
 
 
 def test_what_a_program_said_is_its_own_not_an_earlier_run_s():

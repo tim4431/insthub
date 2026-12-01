@@ -1,14 +1,18 @@
-"""Operations: a server's log read from elsewhere, every device's state at once, servers on other
-computers found from devices.toml, and connecting with a time limit."""
+"""Operations: a server's log read from elsewhere, a server stopped from elsewhere, the file a server here
+runs, the servers the window starts when it opens (autostart.toml), every device's state at once, servers on
+other computers found from devices.toml, and connecting with a time limit."""
 import json
 import logging
 import os
+import re
+import signal
 import socket
 import subprocess
 import sys
 import textwrap
 import threading
 import time
+import types
 
 import pytest
 
@@ -48,30 +52,6 @@ def wait_for(condition, seconds=10.0):
             return True
         time.sleep(0.02)
     return False
-
-
-@pytest.fixture
-def far(tmp_path):
-    """A server "on another computer": it announces itself in a folder this test's programs do not
-    look in, so it is reached only through its TCP address."""
-    elsewhere = tmp_path / "elsewhere"
-    proc = subprocess.Popen([sys.executable, "-m", "insthub", "sim", "--name", "far", "--tcp", "0"],
-                            env={**os.environ, "INSTHUB_DIR": str(elsewhere)}, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
-
-    def address():
-        try:
-            entry = json.loads((elsewhere / "far.json").read_text())
-        except (OSError, ValueError):
-            return None
-        return next((a for a in entry["addresses"] if a.startswith("tcp://")), None)
-
-    try:
-        assert wait_for(address), "the far server did not come up"
-        yield address()
-    finally:
-        proc.terminate()
-        proc.wait(10)
 
 
 def test_a_server_keeps_its_log_for_others_to_read():
@@ -192,6 +172,164 @@ def test_insthub_logs_follows_a_server_across_a_restart(spawned, monkeypatch, ca
     assert len(lines) > 3 and lines[1:3] == ["--- child does not answer; waiting for it", "--- child started again"]
     new = next(s["pid"] for s in registry.servers() if s["server"] == "child")
     assert new != old and any("server 'child' up" in line for line in lines[3:])   # the new run's, from its start
+
+
+def test_insthub_stop_stops_a_server_here_or_on_another_computer(spawned, far, capsys):
+    spawned.start()
+    code, _, err = run(capsys, "stop", "scope")                        # a device's name: its server hosts more
+    assert code == 1 and "scope is a device of the server child, which hosts" in err
+    assert "insthub stop child" in err and spawned.proc.poll() is None
+    code, out, _ = run(capsys, "stop", "child")
+    assert code == 0 and out.startswith("child stopped: its devices have closed their instruments")
+    assert spawned.proc.wait(10) == 0 and registry.servers() == []     # it ended well, and its entry is gone
+    registry.devices_file().write_text(f'[servers]\nlabpc = "{far}"\n')
+    code, out, _ = run(capsys, "stop", "far")                          # by the name it gives itself, from here
+    assert code == 0 and out.startswith("far stopped")
+    with pytest.raises(insthub.ConnectionLost):
+        insthub.connect(far)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows: SIGTERM would end a server at once, so none is sent")
+def test_a_server_of_an_older_insthub_gets_sigterm_here_and_is_left_alone_elsewhere(spawned, far, monkeypatch,
+                                                                                    capsys):
+    monkeypatch.setattr(client.Client, "supports", lambda self, feature: feature != "stop")  # as its hello says
+    spawned.start()
+    code, out, _ = run(capsys, "stop", "child")
+    assert code == 0 and "child runs an older insthub: sent it SIGTERM" in out
+    assert spawned.proc.wait(10) == 0
+    code, _, err = run(capsys, "-a", far, "stop")
+    assert code == 1 and "far runs an older insthub, which cannot be asked to stop: stop it where it was" in err
+    with insthub.connect(far) as there:
+        assert there.ping() < 1                                            # it still runs
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows: SIGTERM would end a server at once, so none is sent")
+def test_the_window_asks_a_server_to_stop_and_sends_sigterm_only_to_an_older_one_here(spawned, monkeypatch):
+    kills, kill = [], os.kill
+    monkeypatch.setattr(os, "kill", lambda pid, sig: kills.append((pid, sig)) if sig == signal.SIGTERM else
+                        kill(pid, sig))
+    backend = inventory.Backend()
+    spawned.start()
+    entry = next(e for e in registry.servers() if e["server"] == "child")
+    backend.stop(inventory.Server("local:child", "child", "local", entry["addresses"], pid=entry["pid"], entry=entry))
+    assert spawned.proc.wait(10) == 0 and kills == []                  # asked over its connection
+    old = {**entry, "features": ["pause", "logs"]}                     # an older insthub here: SIGTERM
+    backend.stop(inventory.Server("local:old", "old", "local", entry["addresses"], pid=4242, entry=old))
+    assert kills == [(4242, signal.SIGTERM)]
+    monkeypatch.setattr(server, "FEATURES", server.FEATURES - {"stop"})  # and on another computer: nothing to do
+    with insthub.Server("old", [sim.Loopback()], tcp=0) as srv:
+        elsewhere = inventory.Server(f"remote:{srv.addresses[1]}", "old", "remote", [srv.addresses[1]])
+        with pytest.raises(insthub.BusError, match="old runs an older insthub, which cannot be asked to stop"):
+            backend.stop(elsewhere)
+        monkeypatch.setattr(inventory, "os", types.SimpleNamespace(name="nt", kill=os.kill))  # nor here on
+        with pytest.raises(insthub.BusError, match="older insthub"):     # Windows, where SIGTERM would end it
+            backend.stop(inventory.Server("local:old", "old", "local", srv.addresses, pid=4242, entry=old))
+        assert srv._running and len(kills) == 1
+    backend.close()
+
+
+class Shutter(insthub.Device):
+    """Takes a moment to close, and notes that it has."""
+
+    def open(self):
+        self.closed = False
+
+    def close(self):
+        time.sleep(1.0)
+        self.closed = True
+
+
+def test_the_window_waits_for_the_instruments_of_a_server_it_stops_though_a_scan_forgets_it():
+    backend, shutter = inventory.Backend(), Shutter("shutter")
+    with insthub.Server("slow", [shutter], tcp=0) as srv:
+        entry = next(e for e in registry.servers() if e["server"] == "slow")
+        s = inventory.Server("local:slow", "slow", "local", srv.addresses, pid=entry["pid"], entry=entry)
+        backend.probe(s.address)                                           # the window's connection to it ...
+        scan = threading.Thread(target=lambda: wait_for(lambda: registry.servers() == []) and
+                                backend.forget(s.address))                 # ... closed once it is gone from
+        scan.start()                                                       # the registry folder
+        backend.stop(s)
+        assert shutter.closed
+        scan.join()
+    backend.close()
+
+
+def test_the_window_knows_the_file_a_server_here_runs_from_its_registry_entry(tmp_path, monkeypatch):
+    """Its config, named from the folder it was started in: on every system, not only where /proc says what a
+    process runs and where (Linux); from /proc for a server of an older insthub, whose entry does not say it."""
+    cfg = tmp_path / "lab.toml"
+    cfg.write_text('[devices.echo]\ndriver = "insthub.sim:Loopback"\n')
+    proc = subprocess.Popen([sys.executable, "-m", "insthub", "serve", cfg.name], cwd=tmp_path,
+                            env=os.environ.copy(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        assert wait_for(lambda: registry.servers())
+        (entry,) = registry.servers()
+    finally:
+        proc.terminate()
+        proc.wait(10)
+    monkeypatch.setattr(inventory, "_cmdline", lambda pid: [])               # no /proc here (Windows, macOS)
+    monkeypatch.setattr(os, "readlink", lambda path: (_ for _ in ()).throw(OSError(f"cannot read {path}")))
+    s = inventory.Server("local:lab", "lab", "local", entry["addresses"], pid=entry["pid"], entry=entry)
+    assert inventory.server_file(s) == inventory.toml_config(s) == cfg
+    s.entry = {key: value for key, value in entry.items() if key not in ("command", "cwd", "started_by")}
+    assert inventory.server_file(s) is None                                  # an older insthub's: unknown ...
+    monkeypatch.setattr(inventory, "_cmdline", lambda pid: [sys.executable, "-m", "insthub", "serve", str(cfg)])
+    assert inventory.server_file(s) == cfg                                   # ... unless /proc says it
+
+
+def test_the_servers_the_window_starts_are_listed_in_autostart_toml(tmp_path, monkeypatch):
+    """A table per server, with its file and its Python. Adding and removing one keeps the rest of the file,
+    comments too; a file that cannot be read is named, and never written over."""
+    path = inventory.autostart_file()
+    lab, rf, python = tmp_path / "lab.toml", tmp_path / "rf.py", sys.executable
+    assert inventory.autostart_servers() == {} and inventory.remove_autostart("lab") == {}
+    assert not path.exists()                                                 # (nothing to take off: not made)
+    assert inventory.add_autostart("lab", lab, python) == {"lab": {"file": str(lab), "python": python}}
+    assert path.read_text().startswith("# Servers the insthub window starts when it opens")
+    path.write_text(path.read_text().replace("\n", "\n# my own note\n", 1))     # (under the first line)
+    inventory.add_autostart("rf", rf, python)
+    inventory.add_autostart("lab", tmp_path / "lab2.toml", python)          # listed: changed where it is
+    assert inventory.autostart_servers() == {"lab": {"file": str(tmp_path / "lab2.toml"), "python": python},
+                                             "rf": {"file": str(rf), "python": python}}
+    assert inventory.remove_autostart("lab") == {"rf": {"file": str(rf), "python": python}}
+    assert inventory.autostart_servers() == {"rf": {"file": str(rf), "python": python}}
+    assert "# my own note" in path.read_text() and "[lab]" not in path.read_text()
+
+    for broken, said in (("[rf\n", "Expected ']'"),
+                         ('[rf]\nfile = "rf.py"\n', "should give the server's file and its Python"),
+                         ('["two words"]\nfile = "a"\npython = "b"\n', "bad server name 'two words'")):
+        path.write_text(broken)
+        for call in (inventory.autostart_servers, lambda: inventory.add_autostart("lab", lab, python),
+                     lambda: inventory.remove_autostart("rf")):
+            with pytest.raises(ValueError, match=f"^{re.escape(str(path))}: .*{re.escape(said)}"):
+                call()
+        assert path.read_text() == broken
+        assert inventory.Backend().scan()["autostart_error"].startswith(f"{path}: ")
+
+    monkeypatch.delenv("INSTHUB_AUTOSTART")                                  # (conftest.py's)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    assert inventory.autostart_file() == tmp_path / "config" / "insthub" / "autostart.toml"
+
+
+def test_a_server_of_autostart_toml_starts_with_its_python_in_its_folder(tmp_path, monkeypatch):
+    """~ in its file and its Python is your home folder. It is not started when its file is gone, when its Python
+    is not a program, or when its config names its server otherwise: the window would not see it run."""
+    for home in ("HOME", "USERPROFILE"):                                      # (where ~ is, on POSIX and on Windows)
+        monkeypatch.setenv(home, str(tmp_path))
+    (tmp_path / "lab").mkdir()
+    (tmp_path / "lab" / "lab.toml").write_text("[devices]\n")
+    (tmp_path / "lab" / "rf.toml").write_text('[server]\nname = "bench"\n')
+    python = tmp_path / "python"
+    python.write_text("")
+    python.chmod(0o755)
+    command, cwd = inventory.autostart_command("lab", {"file": "~/lab/lab.toml", "python": "~/python"})
+    assert command == [str(python), "-m", "insthub", "serve", str(tmp_path / "lab" / "lab.toml")]
+    assert cwd == tmp_path / "lab"
+    for name, entry, said in (("rf", {"file": "~/lab/rf.toml", "python": "~/python"}, "names its server bench"),
+                              ("gone", {"file": "~/gone.toml", "python": "~/python"}, "does not exist"),
+                              ("lab", {"file": "~/lab/lab.toml", "python": "~/nope"}, "is not a program")):
+        with pytest.raises(insthub.BusError, match=said):
+            inventory.autostart_command(name, entry)
 
 
 def test_an_exception_of_the_main_thread_is_logged_unless_the_program_has_its_own_hook(tmp_path):

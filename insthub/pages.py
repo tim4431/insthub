@@ -11,7 +11,8 @@ a server: anything it asks for goes through the window's workers.
                    can embed too (controls.py)
     ServersPage    a card per server; Update all, when a server can be updated
     ServerPage     a server: its process, addresses, service (and whether it starts at
-                   login, and whether its unit is out of date), devices and clients
+                   login, and whether its unit is out of date), devices and clients; for
+                   one the window started, whether it starts with the window
     AgentsPage     giving AI agents the instruments (insthub mcp); which are connected
     SettingsPage   how the window looks and behaves; the files insthub uses; whether the
                    window itself runs older code
@@ -25,8 +26,6 @@ widgets.py draws it.
 from __future__ import annotations
 
 import json
-import os
-import shlex
 import shutil
 import subprocess
 import sys
@@ -51,6 +50,7 @@ from .device import busy_with
 from .errors import BusError
 from .inventory import (
     ACTION_TIMEOUT,
+    AUTOSTART_HEADER,
     BAD,
     BUSY,
     GOOD,
@@ -58,13 +58,16 @@ from .inventory import (
     STALE,
     Server,
     ago,
+    autostart_file,
     clock,
+    command_line,
     device_state,
     mcp_command,
     paused_by,
     route,
     routes,
     server_file,
+    server_python,
     server_state,
     toml_config,
 )
@@ -627,8 +630,8 @@ class ServersPage(_Page):
             parts.append(f"{services} background service{'s' * (services != 1)}")
         if remote:
             parts.append(f"{remote} on other computers")
-        problem = self.window._remote_error
-        self.header.subtitle.setText(" · ".join(parts) + (f" · {ui.esc(problem)}" if problem else ""))
+        problems = [p for p in (self.window._remote_error, *self.window.autostart_problems) if p]
+        self.header.subtitle.setText(" · ".join([*parts, *map(ui.esc, problems)]))
 
 
 class ServerPage(_Page):
@@ -678,6 +681,11 @@ class ServerPage(_Page):
         self.login = ui.Switch()
         self.login.toggled.connect(lambda on: window.set_login(self.server, bool(on)))
         self.login_row = self.facts.control_row("Starts at login", self.login)
+        self.with_window = ui.Switch()
+        self.with_window.toggled.connect(lambda on: window.set_with_window(
+            self.server.name, bool(on), server_file(self.server), server_python(self.server)))
+        #: shown for a server the window started that runs a file (not a service)
+        self.with_window_row = self.facts.control_row("Starts with this window", self.with_window)
         self.command = self.facts.row("Command")
         self.file = _links(self.facts.row("Config"), lambda *_: window.edit_config(self.server.key))
         self.devices = self.facts.row("Devices")
@@ -706,8 +714,8 @@ class ServerPage(_Page):
         self.window.restart_server(self.server, ask=True)  # (a service too: one restart at a time)
 
     def _restartable(self, s: Server) -> bool:
-        """Whether saving its config can restart it (a service, or a server this window started)."""
-        return bool(s.service) or (s.origin == "local" and self.window.started_here(s.pid))
+        """Whether saving its config can restart it (a service, or a server the window started)."""
+        return bool(s.service) or self.window.started_here(s)
 
     def show_server(self, s: Server) -> None:
         self.server = s
@@ -748,16 +756,26 @@ class ServerPage(_Page):
                 f"Off: it runs only when you start it (Start, above, or "
                 f"<code>insthub service start {ui.esc(u['name'])}</code>).")
         elif s.origin == "local":
+            logout = "or, with lingering off, you log out" if self.window._systemd else "or you log out"
             f.show_row(self.service, ui.muted(
-                "none: started from this window, so it runs until it is stopped (or, with lingering off, you "
-                "log out)" if self.window.started_here(s.pid) else
-                "none: started by hand, so it stops when its terminal closes"))
+                f"none: started from the window, so it runs until it is stopped ({logout})"
+                if self.window.started_here(s) else "none: started by hand, so it stops when its terminal closes"))
             f.show_row(self.command, None)
         else:
             f.show_row(self.service, None)
             f.show_row(self.command, None)
         f.show_widget(self.login_row, bool(u))
         config = server_file(s)
+        listable = s.origin == "local" and not u and config is not None and self.window.started_here(s)
+        f.show_widget(self.with_window_row, listable)
+        if listable:
+            pending = self.window.autostart_pending.get(s.name)
+            on = s.name in self.window.autostart if pending is None else pending
+            self.with_window.set_quietly(on)
+            self.with_window.setEnabled(pending is None)
+            self.with_window_row.hint.setText(
+                "On: the window starts it whenever it opens, unless it runs already." if on else
+                "Off: once it is stopped, it runs again only when you start it.")
         editable = config is not None and config.suffix == ".toml"
         f.show_row(self.file, (f"<code>{ui.esc(config)}</code>" + (" &nbsp;<a href='edit'>Edit...</a>" if editable else ""))
                    if config else None)
@@ -780,10 +798,9 @@ class ServerPage(_Page):
                        if names else None)
 
         running = s.origin == "local"
-        mine = s.pid == os.getpid()
         restartable = running and self._restartable(s)
         self.start.setVisible(bool(u) and not running)
-        self.stop.setVisible((bool(u) and running) or (running and not u and bool(s.pid) and not mine))
+        self.stop.setVisible((bool(u) and running) or self.window.stoppable(s))
         self.restart.setVisible(restartable)
         steps = self.window.update_plan(s)
         self.update_button.setVisible(bool(steps))
@@ -1219,7 +1236,7 @@ class AgentsPage(_Page):
         head = QtWidgets.QHBoxLayout()
         head.addWidget(ui.label("Claude Code", "h2"))
         head.addStretch(1)
-        self.setup = ui.button("Set up", "check", kind="primary", tip="Runs: " + shlex.join(["claude", *self.add]),
+        self.setup = ui.button("Set up", "check", kind="primary", tip="Runs: " + command_line(["claude", *self.add]),
                                slot=lambda: self._run("Setting up insthub for Claude Code", self.add))
         self.remove = ui.button("Remove", "trash", tip="Runs: claude mcp remove --scope user insthub",
                                 slot=lambda: self._run("Removing insthub from Claude Code",
@@ -1231,7 +1248,7 @@ class AgentsPage(_Page):
         self.status.setTextFormat(Qt.TextFormat.RichText)
         box.addWidget(self.status)
         box.addWidget(ui.label("The command it runs:", "small"))
-        box.addWidget(_copyable(window, shlex.join(["claude", *self.add])))
+        box.addWidget(_copyable(window, command_line(["claude", *self.add])))
 
         other, box2 = ui.card()
         box2.addWidget(ui.label("Other agents", "h2"))
@@ -1310,6 +1327,13 @@ def _setting(title: str, detail: str, *controls) -> QtWidgets.QWidget:
     return row
 
 
+# What a file of the Settings page's Files card that is missing is made with, before Open or Edit opens it
+_NEW_FILES = {"devices": '# Devices on other computers, found by name from this one:\n#\n# [devices]\n'
+                         '# awg = "tcp://192.168.1.20:8701"\n',
+              "autostart": AUTOSTART_HEADER + '#\n# [lab]\n# file = "/home/me/lab/lab.toml"\n'
+                                             '# python = "/home/me/lab/.venv/bin/python"\n'}
+
+
 class SettingsPage(_Page):
     THEMES = (("system", "Same as the desktop"), ("light", "Light"), ("dark", "Dark"))
 
@@ -1345,10 +1369,10 @@ class SettingsPage(_Page):
         box2.addWidget(_setting("Notify me when something breaks", "A device loses its instrument, a server stops "
                                 "answering or a service fails; also when an AI agent starts.", self.notify))
         self.login = ui.Switch(launcher.autostart())
-        self.login.toggled.connect(lambda on: launcher.set_autostart(bool(on)))
+        self.login.toggled.connect(lambda on: window.set_start_at_login(bool(on)))
         self.login_row = _setting("Start this window at login, in the tray", "Runs <code>insthub gui --tray</code> "
-                                  "when you log in. Each server has its own Starts at login switch, on its page.",
-                                  self.login)
+                                  "when you log in. A server's page says whether it starts too: Starts at login "
+                                  "for a service, Starts with this window for one the window started.", self.login)
         box2.addWidget(self.login_row)
         self.menu_add = ui.button("Add", "plus", tip="Add insthub to the applications menu and the desktop",
                                   slot=self._install)
@@ -1357,24 +1381,28 @@ class SettingsPage(_Page):
         self.menu_row = _setting("In the applications menu", "So that insthub starts from an icon; on GNOME, "
                                  "right-click it in the dock to pin it.", self.menu_add, self.menu_remove)
         box2.addWidget(self.menu_row)
-        if not sys.platform.startswith("linux"):
-            self.login_row.hide()
+        if not sys.platform.startswith("linux"):  # (install() writes a Linux desktop launcher)
             self.menu_row.hide()
 
         files, box3 = ui.card()
         box3.addWidget(ui.label("Files", "h2"))
         self.paths: dict[str, QtWidgets.QLabel] = {}
         for key, title in (("runtime", "Running servers"), ("devices", "Devices on other computers"),
+                           ("autostart", "Servers this window starts when it opens"),
                            ("services", "Background services"), ("settings", "Settings of this window")):
             open_button = ui.button("Open", "folder" if key in ("runtime", "services") else "file",
                                     slot=lambda key=key: self._open(key),
                                     tip="In your file manager" if key in ("runtime", "services") else
                                     "In your text editor")
             extra = [ui.button("Add...", "plus", tip="Add devices of a server on another computer",
-                               slot=window.remote_dialog),
-                     ui.button("Edit", "edit", tip="Here, in colour, with what it may hold offered as you type",
-                               slot=self._edit_devices)] if key == "devices" else []
+                               slot=window.remote_dialog)] if key == "devices" else []
+            if key in _NEW_FILES:
+                offered = ", with what it may hold offered as you type" if key == "devices" else ""
+                extra.append(ui.button("Edit", "edit", tip=f"Here, in colour{offered}",
+                                       slot=lambda key=key: self._edit(key)))
             row = _setting(title, "", *extra, open_button)
+            if key == "settings" and sys.platform == "win32":  # (Qt keeps them in the registry there: no file)
+                open_button.hide()
             self.paths[key] = row.hint
             box3.addWidget(row)
 
@@ -1419,33 +1447,32 @@ class SettingsPage(_Page):
         self.window.apply_theme()
 
     def _locations(self) -> dict[str, Path]:
-        return {"runtime": registry.runtime_dir(), "devices": registry.devices_file(), "services": service.unit_dir(),
-                "settings": Path(self.window.settings.fileName())}
+        return {"runtime": registry.runtime_dir(), "devices": registry.devices_file(), "autostart": autostart_file(),
+                "services": service.unit_dir(), "settings": Path(self.window.settings.fileName())}
 
     def _open(self, key: str) -> None:
         path = self._locations()[key]
-        if key == "devices" and not self._devices_file(path):
+        if key in _NEW_FILES and not self._made(key, path):
             return
         if not path.exists():
             self.window.say(f"{path} does not exist yet")
         elif not open_path(path):
             self.window.say(f"cannot open {path}")
 
-    def _edit_devices(self) -> None:
-        """devices.toml in a window of its own (made first, if it is missing)."""
-        path = self._locations()["devices"]
-        if self._devices_file(path):
-            self.window.edit_file(path, kind="devices")
+    def _edit(self, key: str) -> None:
+        """devices.toml or autostart.toml in a window of its own (made first, if it is missing)."""
+        path = self._locations()[key]
+        if self._made(key, path):
+            self.window.edit_file(path, kind="devices" if key == "devices" else "")
 
-    def _devices_file(self, path: Path) -> bool:
-        """Make devices.toml if it is missing, with a few lines that say what it holds; False if it
-        cannot be made (said)."""
+    def _made(self, key: str, path: Path) -> bool:
+        """Make a file of _NEW_FILES if it is missing, with a few lines that say what it holds; False if
+        it cannot be made (said)."""
         if path.exists():
             return True
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("# Devices on other computers, found by name from this one:\n#\n# [devices]\n"
-                            '# awg = "tcp://192.168.1.20:8701"\n')
+            path.write_text(_NEW_FILES[key])
         except OSError as e:
             self.window.say(f"Cannot make {path}: {e}", 8000)
             return False
@@ -1513,8 +1540,11 @@ class SettingsPage(_Page):
         self.menu_add.setText("Update" if installed else "Add")
         self.menu_remove.setVisible(installed)
         for key, path in self._locations().items():
-            self.paths[key].setText(f"<code>{ui.esc(path)}</code>")
+            said = self.window.autostart_problems if key == "autostart" else []  # (as the Servers page says them)
+            self.paths[key].setText(f"<code>{ui.esc(path)}</code>" + "".join(f"<br>{_badge(BAD, p)}"
+                                                                           for p in said))
             self.paths[key].show()
+        self.paths["services"].parentWidget().setVisible(self.window._systemd)  # (systemd user services only)
         self._find_extensions()
 
 

@@ -4,7 +4,6 @@ dock and a click on the icon hand insthub, and which a window must use (_activat
 """
 from __future__ import annotations
 
-import sys
 from typing import TYPE_CHECKING
 
 from . import launcher
@@ -212,8 +211,7 @@ class _Tray(QtWidgets.QSystemTrayIcon):
             self._rows = rows, agents
             self._show(rows, agents)
         _tick(self._notify, self.notify)
-        if self._login is not None:
-            _tick(self._login, launcher.autostart())
+        _tick(self._login, launcher.autostart())
 
     def _build(self) -> None:
         """The menu, made once: _show() changes its items in place, and none is made anew.  GNOME's tray
@@ -234,11 +232,9 @@ class _Tray(QtWidgets.QSystemTrayIcon):
         self._notify = menu.addAction("Notify me when something breaks")
         self._notify.setCheckable(True)
         self._notify.toggled.connect(lambda on: (self.settings.setValue("notify", on), _hand_back_token()))
-        self._login = None
-        if sys.platform.startswith("linux"):
-            self._login = menu.addAction("Start at login, in the tray")
-            self._login.setCheckable(True)
-            self._login.toggled.connect(lambda on: (launcher.set_autostart(on), _hand_back_token()))
+        self._login = menu.addAction("Start at login, in the tray")
+        self._login.setCheckable(True)
+        self._login.toggled.connect(lambda on: (self.window.set_start_at_login(on), _hand_back_token()))
         menu.addSeparator()
         menu.addAction("Quit (servers keep running)").triggered.connect(lambda: self.window.quit())
 

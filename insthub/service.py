@@ -318,10 +318,18 @@ def _judge(unit: dict, text: str) -> dict:
     return {"stale": _differences(have, want, old, "now") or None, "unchecked": None}
 
 
-def _systemctl(*args: str, check: bool = True) -> subprocess.CompletedProcess:
+def _need_systemd() -> None:
+    """Raises BusError unless this computer has systemd user services (Linux, in a login session)."""
     if shutil.which("systemctl") is None or not os.environ.get("XDG_RUNTIME_DIR"):
         raise BusError("`insthub service` needs systemd user services (Linux, in a login session). "
-                       "Elsewhere, start the server from your system's own autostart mechanism.")
+                       "Elsewhere, the manager window keeps servers running: Keep a server running... in its "
+                       "Add menu starts a server file now and whenever the window opens, and Starts with this "
+                       "window on the page of a server it started does the same (see "
+                       "docs/running-servers.md#servers-that-start-with-the-window).")
+
+
+def _systemctl(*args: str, check: bool = True) -> subprocess.CompletedProcess:
+    _need_systemd()
     result = subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True)
     if check and result.returncode != 0:
         raise BusError(f"systemctl --user {' '.join(args)} failed: {result.stderr.strip() or result.stdout.strip()}")
@@ -338,6 +346,7 @@ def install(target: str | Path, name: str | None = None, start: bool = True, pyt
     `login`: start it at every login (default: as `start`); False: only when started by hand."""
     from .extensions import python_for  # (here: the extensions are only looked for when installing)
 
+    _need_systemd()  # (before the drivers are checked and its unit written)
     target = Path(target).expanduser().resolve()
     name = name or target.stem
     if python is None:
@@ -376,6 +385,7 @@ def install(target: str | Path, name: str | None = None, start: bool = True, pyt
 
 
 def _unit(name: str) -> str:
+    _need_systemd()
     path = unit_dir() / f"{PREFIX}{name}.service"
     if not path.exists():
         raise BusError(f"no service {PREFIX}{name} (see `insthub service list`)")
@@ -460,9 +470,11 @@ def units(name: str | None = None) -> list[dict]:
     systemd restarted it since it was started), result (how it last ended: "success", "exit-code",
     "start-limit-hit" once it gave up, ...), command, unit (the path of its file), stale (what is
     old about its unit, when an older insthub wrote it, else None) and unchecked (why its unit was
-    not judged: not written by insthub, changed by hand, ...; else None): see _judge."""
+    not judged: not written by insthub, changed by hand, ...; else None): see _judge.  Raises
+    BusError where there are no systemd user services, also when none is installed."""
     paths = [unit_dir() / _unit(name)] if name else sorted(unit_dir().glob(f"{PREFIX}*.service"))
     if not paths:
+        _need_systemd()  # (none installed, or none can be: Windows, macOS)
         return []
     out = _systemctl("show", "--property=Id,ActiveState,SubState,UnitFileState,MainPID,NRestarts,Result",
                      *(path.name for path in paths), check=False).stdout
@@ -651,6 +663,7 @@ def _cannot_start(unit: dict) -> str | None:
 
 def journal(name: str, lines: int = 200) -> str:
     """The service's recent output, as text."""
+    _need_systemd()
     command = ["journalctl", "--user", "-u", f"{PREFIX}{name}.service", "-n", str(lines), "--no-pager",
                "-o", "short-iso"]
     try:
@@ -662,6 +675,7 @@ def journal(name: str, lines: int = 200) -> str:
 
 def logs(name: str, follow: bool = False, lines: int = 50) -> int:
     """Show the service's output (journalctl)."""
+    _need_systemd()
     command = ["journalctl", "--user", "-u", f"{PREFIX}{name}.service", "-n", str(lines), "--no-pager"]
     if follow:
         command.append("-f")

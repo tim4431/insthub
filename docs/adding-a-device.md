@@ -356,6 +356,13 @@ next to the file by itself and has a **Start at login** switch. Or
 **Add → New server...**, which writes the file and installs it in one go. More
 in [running servers](running-servers.md#keeping-a-server-running).
 
+Services need Linux with systemd. On Windows and macOS, the window starts the
+server instead, each time it opens: **Add → Keep a server running...** there
+starts the file and lists it in `autostart.toml`, with **Start with this
+window** on. **New server...** does the same for a server it makes
+([servers that start with the
+window](running-servers.md#servers-that-start-with-the-window)).
+
 ## 6. Change it later
 
 The server reads its config file only when it starts. To change a setting:
@@ -376,9 +383,9 @@ The server reads its config file only when it starts. To change a setting:
   its tiles). It is the form of New
   server, filled in from the file. Only what you change is written into it;
   its comments and everything else stay as they are. **Save and restart**
-  restarts the server, if it is a service or was started from this window
-  (while the window stays open), so that it uses the change; the window then
-  shows its page again once it runs.
+  restarts the server, if it is a service or was started from the window
+  (also by a window since closed), so that it uses the change; the window
+  then shows its page again once it runs.
 - **Another instrument in the same server:** on the server's page, the
   **Add a device** tile after its devices (or **⋯ → Add a device...**, or
   **Add → Add a device to a server...**). It opens the same form with a new
@@ -400,7 +407,7 @@ last only as long as the server runs.
 | ... and keep everything else off it until you are done | **Pause** | `insthub pause psu` | `psu.bus.pause()` |
 | End the pause | **Resume** | `insthub resume psu` | `psu.bus.resume()` |
 | Open it now | **Connect now** | `insthub reopen psu` | `psu.bus.reopen()` |
-| Stop the server (and with it its devices) | **Stop** on the server's page | `insthub service stop lab` | |
+| Stop the server (and with it its devices) | **Stop** on the server's page | `insthub stop lab` | |
 
 **Release** closes the session; the next command from any program, or the
 next run of a periodic task, opens it again. On a device with a periodic task

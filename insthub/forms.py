@@ -12,10 +12,13 @@ typed into a file by hand.  Each shows the file it writes or the command it runs
                       device brings its keys, and its Python to run the server (one Python
                       per server: it says which devices another would suit).  Writes
                       NAME.toml (config.dump), then starts
-                      it as a background service (at login or not), or once, or not at all.
+                      it as a background service (at login or not), or once (and whenever the
+                      window opens, or not: autostart.toml), or not at all.
                       Existing (`path=`): the same form, filled from the file; saving changes
                       only what was changed (tomlfile.edit: comments stay), then restarts it.
-    ServiceDialog     keep an existing .toml config or .py server running in the background
+    ServiceDialog     keep an existing .toml config or .py server running in the background: as a
+                      systemd user service, or, without one, started now and whenever the window
+                      opens (autostart.toml)
     RemoteDialog      a server on another computer: asks it which devices it has, and adds
                       them to devices.toml (registry.edit_static_devices)
 
@@ -24,13 +27,13 @@ The window that opens them (manager.Manager) runs whatever may block on its work
 from __future__ import annotations
 
 import ast
+import contextlib
 import dataclasses
 import difflib
 import inspect
 import json
 import os
 import re
-import shlex
 import sys
 import tomllib
 from pathlib import Path
@@ -39,7 +42,7 @@ from . import cli, complete, config, extensions, registry, service, tomlfile
 from . import widgets as ui
 from .client import connect
 from .editor import CodeEdit
-from .inventory import server_python
+from .inventory import command_line, server_python, toml_server_name
 from .qt import QtCore, QtGui, QtWidgets
 
 Qt = QtCore.Qt
@@ -634,6 +637,11 @@ class ServerDialog(QtWidgets.QDialog):
         form.addRow(ui.label("Then", "label"), self.then)
         self.login_label = ui.label("Start at login", "label")
         form.addRow(self.login_label, self.login)
+        self.with_window = ui.Switch(False)
+        self.with_window.setToolTip("Start it whenever this window opens, unless it runs already (autostart.toml "
+                                    "lists it)")
+        self.with_window_label = ui.label("Start with this window", "label")
+        form.addRow(self.with_window_label, self.with_window)
         box.addLayout(form)
         self.then_note = ui.label("", "small", wrap=True)
         box.addWidget(self.then_note)
@@ -676,7 +684,7 @@ class ServerDialog(QtWidgets.QDialog):
         if s is not None and s.service:
             then.addItem("Restart the service, to use it" if running else "Start the service, to use it",
                          self.RESTART)
-        elif running and window.started_here(s.pid):
+        elif running and window.started_here(s):
             then.addItem("Restart the server, to use it", self.RESTART)
         then.addItem("Only save the file", self.SAVE)
 
@@ -1089,12 +1097,14 @@ class ServerDialog(QtWidgets.QDialog):
         service_chosen = then == self.SERVICE
         self.login.setVisible(service_chosen)
         self.login_label.setVisible(service_chosen)
+        self.with_window.setVisible(then == self.ONCE)
+        self.with_window_label.setVisible(then == self.ONCE)
+        logout = "or, with lingering off, you log out" if self.window._systemd else "or you log out"
         self.then_note.setText({
             self.SERVICE: "A systemd user service: it is started again if it crashes, and its output is kept. "
                           "The Python must be the one that has the drivers' packages; a virtualenv next to the "
                           "driver or the config is picked by itself.",
-            self.ONCE: "It runs in the background until you stop it (on its page), or, with lingering off, "
-                       "you log out.",
+            self.ONCE: f"It runs in the background until you stop it (on its page), {logout}.",
             self.RESTART: "The server reads its config only when it starts.",
             self.SAVE: "" if self.existing is None else
                        "The server reads its config only when it starts: restart it to use the changes.",
@@ -1161,7 +1171,9 @@ class ServerDialog(QtWidgets.QDialog):
                             f"{service.PREFIX}{name} installed and started"
                             + ("" if login else "; it does not start at login"))
         elif then == self.ONCE:
-            self.window.start_server([python, "-m", "insthub", "serve", str(path)], name, cwd=path.parent)
+            started = self.window.start_server(service.command_for(path, python), name, cwd=path.parent)
+            if started and self.with_window.isChecked():
+                self.window.set_with_window(name, True, path, python)
         else:
             self.window.say(f"Saved {path}. Start it with: insthub serve {path}", 10000)
 
@@ -1190,11 +1202,15 @@ class ServerDialog(QtWidgets.QDialog):
 
 # ---------------------------------------------------------------- a background service
 class ServiceDialog(QtWidgets.QDialog):
-    """Which server to keep running, under what name, with which Python."""
+    """Which server to keep running, under what name, with which Python: as a systemd user service,
+    or, where there are none, started by the window now and whenever it opens (autostart.toml).
+    Without a service the name is the one the server takes, which the window knows it by: a .toml
+    config's is checked, and a .py script's is listed once it runs (Manager.listed_once_up)."""
 
     def __init__(self, window):
         super().__init__(window)
         self.window = window
+        self.installs = window._systemd  #: whether it installs a service (else the window starts the server)
         self.setWindowTitle("Keep a server running")
         self.target, self.name, self.python = QtWidgets.QLineEdit(), QtWidgets.QLineEdit(), QtWidgets.QLineEdit()
         self.target.setPlaceholderText("a .toml config or a .py server script")
@@ -1205,26 +1221,39 @@ class ServiceDialog(QtWidgets.QDialog):
         form.addRow(ui.label("Server", "label"), _browse_row(self.target, self._browse_target))
         form.addRow(ui.label("Name", "label"), self.name)
         form.addRow(ui.label("Python", "label"), _browse_row(self.python, lambda: _browse_python(self, self.python)))
-        self.login = ui.Switch(True)
-        self.login.setToolTip("Off: it runs until you stop it (or, with lingering off, you log out), and you "
-                              "start it again from its page")
-        form.addRow(ui.label("Start at login", "label"), self.login)
+        if self.installs:
+            self.login = ui.Switch(True)
+            self.login.setToolTip("Off: it runs until you stop it (or, with lingering off, you log out), and you "
+                                  "start it again from its page")
+            form.addRow(ui.label("Start at login", "label"), self.login)
+            how = "at every login; it is started again if it crashes (a systemd user service)"
+        else:
+            self.name.setToolTip("The name the server takes, which the window knows it by: a .toml config's "
+                                 "[server] name, else the file's name. A .py script names its server in its code: "
+                                 "the window lists it under that name once it runs.")
+            self.with_window = ui.Switch(True)
+            self.with_window.setToolTip("Start it whenever this window opens, unless it runs already "
+                                        "(autostart.toml lists it)")
+            form.addRow(ui.label("Start with this window", "label"), self.with_window)
+            how = ("whenever this window opens. It runs until you stop it or you log out, and nothing starts it "
+                   "again if it crashes")
         self.command = QtWidgets.QLineEdit()
         self.command.setProperty("role", "code")
         self.command.setReadOnly(True)
-        self.install = ui.button("Install and start", "check", kind="primary", slot=self._check)
+        self.start = (ui.button("Install and start", "check", kind="primary", slot=self._check) if self.installs
+                      else ui.button("Start", "start", kind="primary", slot=self._check))
         bottom = QtWidgets.QHBoxLayout()
         bottom.addStretch(1)
         bottom.addWidget(ui.button("Cancel", slot=self.reject))
-        bottom.addWidget(self.install)
+        bottom.addWidget(self.start)
         box = QtWidgets.QVBoxLayout(self)
         box.setContentsMargins(*_MARGINS)
         box.setSpacing(12)
         box.addWidget(ui.label("Keep a server running", "h1"))
-        box.addWidget(ui.label("It starts now and, unless you switch it off below, at every login; it is started "
-                               "again if it crashes (a systemd user service). Python must be the interpreter that "
-                               "has the drivers' packages: that of their extensions, or a virtualenv next to "
-                               "the server file or its drivers, is picked by itself.", "muted", wrap=True))
+        box.addWidget(ui.label(f"It starts now and, unless you switch it off below, {how}. Python must be the "
+                               "interpreter that has the drivers' packages: that of their extensions, or a "
+                               "virtualenv next to the server file or its drivers, is picked by itself.",
+                               "muted", wrap=True))
         box.addLayout(form)
         box.addWidget(ui.label("It runs:", "small"))
         box.addWidget(self.command)
@@ -1241,36 +1270,67 @@ class ServiceDialog(QtWidgets.QDialog):
     def _guess(self, text: str) -> None:
         path = Path(text.strip()).expanduser()
         if path.suffix in (".toml", ".py") and path.is_file():
-            self.name.setText(path.stem)
+            name = path.stem  # (a .py script names its server in its code: this is a guess)
+            if path.suffix == ".toml" and not self.installs:  # the name its server takes
+                with contextlib.suppress(ValueError):  # (Start says what is wrong with the file)
+                    name = toml_server_name(path)
+            self.name.setText(name)
             self.python.setText(extensions.python_for(path))
         self._show_command()
 
     def _show_command(self, *_) -> None:
         target, _, python = self.values()
         try:
-            self.command.setText(shlex.join(service.command_for(target, python)) if target else "")
+            self.command.setText(command_line(service.command_for(target, python)) if target else "")
         except Exception as e:  # noqa: BLE001 - e.g. no such file: say so where the command would be
             self.command.setText(str(e))
 
     def values(self) -> tuple[str, str, str]:
         return self.target.text().strip(), self.name.text().strip(), self.python.text().strip() or sys.executable
 
+    def _problem(self, path: Path, name: str, python: str) -> str | None:
+        """Why Start (or Install and start) refuses what is chosen, if it does."""
+        if not (path.suffix in (".toml", ".py") and path.is_file()):
+            return "Choose the server's .toml config or .py script."
+        if not os.access(python, os.X_OK):
+            return f"{python} is not a program."
+        if not self.installs and path.suffix == ".toml":  # the name its server takes
+            try:
+                named = toml_server_name(path)
+            except ValueError as e:  # (it names the file)
+                return str(e)
+            try:
+                registry.check_name(named, "server name")
+            except ValueError as e:  # ("My Lab.toml", without a [server] name)
+                return (f"{e}. That is the name {path.name} gives its server: set another in it, as [server] "
+                        'name = "lab".')
+            if named != name:
+                return f"{path.name} names its server “{named}”: start it as {named}, the name the window knows."
+        try:
+            registry.check_name(name, "service name" if self.installs else "server name")
+        except ValueError as e:
+            return str(e)
+        if not self.installs and any(s.name == name and s.origin == "local" for s in self.window.servers.values()):
+            return f"A server named “{name}” runs already."
+        return None
+
     def _check(self) -> None:
         target, name, python = self.values()
-        problem = None
-        if not Path(target).expanduser().is_file():
-            problem = "Choose the server's .toml config or .py script."
-        elif not os.access(python, os.X_OK):
-            problem = f"{python} is not a program."
-        else:
-            try:
-                registry.check_name(name, "service name")
-            except ValueError as e:
-                problem = str(e)
+        path = Path(target).expanduser()
+        problem = self._problem(path, name, python)
         if problem:
             QtWidgets.QMessageBox.warning(self, "Keep a server running", problem)
             return
         self.accept()
+        if not self.installs:  # started as New server starts one: with its Python, in its file's folder
+            file = path.resolve()
+            started = self.window.start_server(service.command_for(file, python), name, cwd=file.parent)
+            if started and self.with_window.isChecked():
+                if file.suffix == ".py":  # its code names its server: listed under that name, once it runs
+                    self.window.listed_once_up[started.pid] = (None, file, python)
+                else:
+                    self.window.set_with_window(name, True, file, python)
+            return
 
         login = self.login.isChecked()
 

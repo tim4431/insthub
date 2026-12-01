@@ -28,7 +28,9 @@ python scope_server.py
 ```
 
 Either way it runs until Ctrl-C, and then closes every instrument properly.
-While it runs, `insthub list` in another terminal shows it.
+While it runs, `insthub list` in another terminal shows it, and `insthub
+stop scopes` stops it the same way (see [stopping a
+server](#stopping-a-server)).
 
 ## Keeping a server running
 
@@ -113,12 +115,97 @@ Nothing here needs administrator rights. Two details:
   installing anything, in the same Python, and also checks each device's
   `extension` against the manifest of its folder.
 
-This needs Linux with systemd. On other systems, start servers with the
-system's own autostart mechanism.
+This needs Linux with systemd. On Windows and macOS, the window keeps
+servers running instead: see [servers that start with the
+window](#servers-that-start-with-the-window).
 
 **Servers with a window** are different. A program that shows a GUI belongs to
 your desktop session, so start it from a launcher or the desktop's autostart,
 not as a service.
+
+## Servers that start with the window
+
+The manager window keeps servers running without a service, on any system.
+This is the way to do it on Windows and macOS, which have no systemd, and it
+works on Linux too.
+
+**The window starts servers** in the background: **New server...** starts one
+when you choose to start it now, and so does **Simulated instruments**.
+Without systemd, **Keep a server running...** starts a server file you have,
+as described below. Such a server runs until it is stopped, also after the
+window quits. Its `.json` file in the runtime folder says that the window
+started it, with its command line and the folder it was started in. So
+**Restart**, **Update** and **Save and restart** work for it also after the
+window was closed and opened again. A server started in a terminal gets none
+of them: restart it there. A server of an older insthub does not say how it
+was started: only the window that started it restarts it.
+
+**Starts with this window**, a switch on the page of such a server, has the
+window start it again each time the window opens. It is offered for a
+server that runs a `.toml` config or a `.py` script, the files `insthub
+service install` takes, so not for `insthub sim`. In **New server...** and
+**Keep a server running...**, **Start with this window** does the same for
+the server they start. The window keeps the list in
+`~/.config/insthub/autostart.toml`, a table per server, named as the server,
+with its file and the Python to run it with:
+
+```toml
+[lab]
+file = "/home/me/lab/lab.toml"
+python = "/home/me/lab/.venv/bin/python"
+```
+
+**A server file of your own**, a `.toml` config or a `.py` script, is added
+with **Add → Keep a server running...** where there are no systemd user
+services. (With them, it installs a service instead.) It picks the Python
+as a service does ([which Python](#keeping-a-server-running)). The name is
+the one the server takes: for a `.toml` config, its `[server]` name, else
+the file's name. It refuses another name for a `.toml` config, and the name
+of a server that runs here. A `.py` script names its server in its code, so
+the dialog shows the file's name as a guess. **Start** starts the server in
+its file's folder. With **Start with this window** on, as it is at first, it
+then adds the server to the list: a `.py` script's once it runs, under the
+name it took.
+
+You may also edit the list by hand: **Edit** beside it on the Settings page
+opens it in the window. Name each table as its server, the name `insthub
+list` shows: for a `.toml` config, its `[server]` name, else the file's
+name. The window does not start a config that names its server otherwise.
+On Windows, write paths in single quotes (see [Windows](#windows)). The
+window reads the file again with each look at the servers, so the switches
+show what it says, but it starts servers only when it opens. When a restart
+gives a listed server another name (its `[server]` name changed), the list
+follows.
+
+When the window opens (`insthub gui`, or `insthub gui --tray`), it starts the
+servers of the list once, after its first look at the servers. It starts each
+one with its Python, in the folder of its file, as **New server...** does.
+It skips a server of that name that runs already, such as one left running
+when the window quit, and one whose name an installed service has. Coming
+back from the tray starts nothing. If the file cannot be read, the window
+says so, naming the file, and starts none of its servers. If a server's file
+is gone, the window says so, also on the **Servers** page, and keeps it in
+the list. **Stop** on the page of a server of the list says that it starts
+again the next time the window opens.
+
+To have them start when you log in, turn on **Start this window at login, in
+the tray** on the Settings page, or **Start at login, in the tray** in the
+tray menu. The window then starts in the tray when you log in, and starts
+the servers of the list. On Windows this writes a value of the registry's
+`Run` key, which **Startup apps** in the Windows settings lists; on macOS, a
+LaunchAgent (see [where things are kept](#where-things-are-kept)). On macOS,
+the window started at login, and each server it starts, gets the environment
+of launchd, not that of your shell. Variables set in your shell's profile,
+such as `INSTHUB_DIR` or a `PATH` a driver needs, do not reach them.
+
+What a service gives that this does not:
+
+- **Restart after a crash.** A server that crashes stays stopped until you
+  start it, or until the window opens again. The window that started it
+  shows the end of its log.
+- **Running before anyone logs in.** The servers start when the window does,
+  after you log in, and they end when you log out (on Linux with systemd, if
+  lingering is off).
 
 ## After changing code
 
@@ -276,6 +363,37 @@ its output where it runs. In the window, a server's **Logs** button shows a
 service's journal, the output of a server the window started, and this log
 for any other server.
 
+## Stopping a server
+
+`insthub stop` stops a server from any computer that can reach it:
+
+```bash
+insthub stop lab                     # by the server's name, as insthub list shows it
+insthub -a tcp://labpc:8700 stop     # a server on another computer, by its address
+```
+
+It asks the server over its connection. The server replies, its devices
+close their instruments, and then it closes its connections. The command
+waits for that, then says so. `insthub serve`, `insthub sim` and a script
+that calls `insthub.serve(...)` then end. A program that hosts a server of
+its own (a notebook, a GUI) goes on without it. **Stop** in the window does
+the same, and `client.stop()` from Python. **Restart** and **Update** in the
+window end such a program if it still runs a few seconds later (on Windows,
+only one this window started), then start it again.
+
+Any program that can reach a server may stop it, as it may call its
+devices' commands. So the window offers **Stop** for a server on another
+computer too, if it answers and its insthub can be asked. Nothing on this
+computer can start that one again.
+
+A service's server stopped this way stays stopped, as after `insthub service
+stop`: systemd restarts a service only after a crash. If it starts at
+login, it starts again the next time your user's services start.
+
+A server of an older insthub cannot be asked. On Linux and macOS, `insthub
+stop` and the window send one on this computer SIGTERM instead, which it
+handles as Ctrl-C. Elsewhere, stop it where it was started.
+
 ## Using insthub from an instrument's project
 
 insthub is a library that other projects depend on. It is not copied into
@@ -403,7 +521,7 @@ owner, and keeping them apart is what lets insthub stay general.
 | Speak the instrument's language | SCPI strings, binary protocols, vendor library calls | **the driver** |
 | Hold the session, order the requests, reconnect | one thread per device, waiting line, link errors | **insthub** (`Device`, `wrap`) |
 | Move commands and data between programs | calls, futures, streams | **insthub** |
-| Keep servers running in the background | start at login, restart on crash, logs | **insthub** (`insthub service`) |
+| Keep servers running in the background | start at login, restart on crash, logs | **insthub** (`insthub service`; the window [on any system](#servers-that-start-with-the-window)) |
 | A desktop icon for an application with a window | a `.desktop` launcher | **that application** (insthub's own window: `insthub gui --install`) |
 | Decide what the experiment does | sequences, scans, analysis | **your scripts** |
 
@@ -495,7 +613,8 @@ If `devices.toml` cannot be read, they say so, naming the file, and go on
 with this computer's servers.
 
 There is no password and no encryption. Anyone who can reach the port can use
-the instruments, so open a TCP port only on a network you trust.
+the instruments and stop the server, so open a TCP port only on a network
+you trust.
 
 ## Checklist for a new instrument
 
@@ -523,17 +642,20 @@ key of a config file and what to do when something does not work.
 
 | What | Where |
 |---|---|
-| Sockets and announcements of running servers | `$XDG_RUNTIME_DIR/insthub/` (for example `/run/user/1000/insthub/`); without `XDG_RUNTIME_DIR`, `/tmp/insthub-UID`, used only if it is your account's alone; override with `INSTHUB_DIR` |
+| Sockets and announcements of running servers | `$XDG_RUNTIME_DIR/insthub/` (for example `/run/user/1000/insthub/`); without `XDG_RUNTIME_DIR`, `insthub-UID` in the temporary folder (`/tmp/insthub-UID` on Linux, under `$TMPDIR` on macOS, `insthub-USERNAME` under `%TEMP%` on Windows), used only if it is your account's alone; override with `INSTHUB_DIR` |
 | Addresses of devices and servers on other computers | `~/.config/insthub/devices.toml`; override with `INSTHUB_DEVICES` |
 | A server's last 1000 log lines | in the server's memory; `insthub logs SERVER` reads them |
 | Your list of extension folders | `~/.config/insthub/extensions.toml`, written by `insthub ext add`; `INSTHUB_EXTENSIONS` (folders) looks only there instead |
+| The servers the window starts when it opens | `~/.config/insthub/autostart.toml`, written by **Starts with this window**; override with `INSTHUB_AUTOSTART` |
 | The configs of the servers the window makes | `~/.config/insthub/servers/`, unless you choose another folder |
 | Output of what the window or `insthub open` started | in the runtime folder (the first row): `NAME.log` for a server, `ui/DEVICE/UI.log` for a UI of a device's extension, `ui/DEVICE/_view.log` for its live view. Each run adds to its log, after a line that says when it started and what ran |
 | Service definitions | `~/.config/systemd/user/insthub-NAME.service` |
 | The insthub command for yourself | `~/.local/bin/insthub`; its environment in `~/.local/share/uv/tools/insthub/` |
 | Results saved for AI agents by `insthub mcp` | `.insthub/` in the folder the agent was started in; override with `INSTHUB_DATA` or `--data` |
-| (`~/.config` in the rows above) | `$XDG_CONFIG_HOME`, if it is set |
+| (`~/.config` in the rows above) | `$XDG_CONFIG_HOME`, if it is set; on Windows, `~` is `%USERPROFILE%` |
 | The launcher of `insthub gui` | `~/.local/share/applications/insthub.desktop`, its icon under `~/.local/share/icons/`, a copy on the desktop, and `~/.config/autostart/insthub.desktop` with Start at login |
+| Start at login of `insthub gui`, on Windows | the value `insthub` of the registry key `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` |
+| Start at login of `insthub gui`, on macOS | the LaunchAgent `~/Library/LaunchAgents/io.github.tim4431.insthub.gui.plist` (its label: `io.github.tim4431.insthub.gui`) |
 
 A server and its clients must use the same first folder to find each other by
 name. They do when both run under your account in a normal login session or as
@@ -550,3 +672,37 @@ insthub is written to run on Windows but has not been run there. The
 differences: programs on one computer are connected through a local TCP port
 instead of a Unix socket, which any user of that computer can reach, and
 `insthub service` is not available.
+
+To keep servers running, let the window start them: **Add → Keep a server
+running...** for a server file you have, **Starts with this window** on each
+server's page, and **Start this window at login, in the tray** on the
+Settings page (see [servers that start with the
+window](#servers-that-start-with-the-window)). Start at login writes a value
+of the registry's `Run` key (see [where things are kept](#where-things-are-kept)).
+It runs the window with the `pythonw.exe` next to its Python, so no console
+window opens. **Startup apps** in the Windows settings can turn it off. The
+switch then shows it off, and turning the switch on again undoes that. The
+window's own settings (its theme, its previews) are kept in the registry
+too, under `HKEY_CURRENT_USER\Software\insthub\gui`.
+
+When you edit `autostart.toml` by hand, write a Windows path in single
+quotes. In double quotes a backslash starts an escape, so `"C:\Users\..."` is
+not valid TOML, and the window starts none of the servers of the file.
+
+```toml
+[lab]
+file = 'C:\Users\me\lab\lab.toml'
+python = 'C:\Users\me\lab\.venv\Scripts\python.exe'
+```
+
+**Stop** and **Restart** in the window, and `insthub stop`, ask a server over
+its connection, as on Linux, so it closes its instruments first. A server of
+an older insthub cannot be asked, and on Windows SIGTERM ends a program at
+once, so only **Restart** sends it. A server the window starts has no
+console window of its own, and Ctrl-C in the terminal of the window does not
+reach it.
+
+As on Linux, the window reads which config a server here runs, and the folder
+it was started in, from the server's `.json` file. So it offers **Edit
+lab.toml...** for a server here that runs a config, and **Restart** for one
+it started, also after the window was closed and opened again.

@@ -255,7 +255,10 @@ for frame in thermo.subscribe("temperature"):
 service. It starts when you log in, restarts 5 seconds after a crash (but
 gives up after 5 starts in 5 minutes, instead of restarting all day), and
 keeps its log. After you change a driver, `insthub service update` restarts
-the services that run older code.
+the services that run older code. Services need Linux with systemd. On
+Windows and macOS the window keeps servers running instead: it starts the
+ones you choose each time it opens, and it can start at login ([servers that
+start with the window](docs/running-servers.md#servers-that-start-with-the-window)).
 
 From then on, any terminal can use the instruments:
 
@@ -309,15 +312,17 @@ open live plots, see who is watching it, or pause it while you use it by hand.
 - **Devices**: every instrument as a tile, with whether it is connected (and
   if not, why) and a live preview of its trace, image or reading.
 - **Servers**: start, stop and restart them, read their logs, choose whether
-  each starts at login, edit their config, and see which programs are
-  connected and which servers run older code than their folders hold.
+  each starts at login or with the window, edit their config, and see which
+  programs are connected and which servers run older code than their folders
+  hold.
 - **Recipes**: your saved snippets, each with **Run**, **Stop** and its code,
   which you edit in place with your devices' commands offered as you type.
 - **Add**: set up a new server by picking drivers, keep one running in the
   background, or add the devices of another computer.
 
 The window is an ordinary client: it never waits for an instrument, and
-opening or closing it changes nothing for your servers. Closed, it keeps
+closing it leaves your servers running. Opening it starts those you chose to
+start with it. Closed, it keeps
 watching from the tray and tells you when something breaks. More in
 [the guide](docs/guide.md#the-manager-window).
 
@@ -384,13 +389,13 @@ does this setup with a click. See [AI agents](docs/agents.md).
 
 ## Status
 
-- 728 tests cover calls, streams, device lifecycle, finding servers,
+- 760 tests cover calls, streams, device lifecycle, finding servers,
   reconnecting, mixed insthub versions, the command line, config files,
   services, extensions, recipes, the GUIs, the agent interface, and how
   little `import insthub` loads. Run them with `python -m pytest tests`
   (about two minutes).
 - Developed and tested on Linux with Python 3.11, 3.12 and 3.14. Written to
-  run on Windows, but never run there.
+  run on Windows and macOS, but never run there.
 - Not included: passwords or encryption for network connections, clients for
   languages other than Python, a way to reserve a device for a sequence of
   calls, and a way to cancel a command that an instrument is already carrying
