@@ -325,9 +325,11 @@ takes the newest commit of `main`. In a project that uv manages, `uv add --raw
 `--raw`, uv writes the address into `[tool.uv.sources]`, which pip does not
 read: pip would then look for insthub on PyPI.
 
-To bring a computer up to the newest `main`, install the driver again: uv
-fetches it. pip does not. insthub's version number stays the same from one
-commit to the next, so pip counts it as installed, even with `--upgrade`.
+To bring a computer up to the newest `main`, install the driver again with
+`uv pip install`: it fetches the newest commit. `uv sync` keeps the commit
+written in `uv.lock`, and `uv sync --upgrade-package insthub` moves it to the
+newest. pip does not fetch it. insthub's version number stays the same from
+one commit to the next, so pip counts it as installed, even with `--upgrade`.
 Make it reinstall:
 
 ```bash
